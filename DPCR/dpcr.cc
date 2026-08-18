@@ -18,6 +18,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <iomanip>
 #include <map>
 
 using namespace ns3;
@@ -67,6 +68,7 @@ class DpcrExample
     bool        m_printRoutes{false};
     bool        m_compareAodv{false};
     std::string m_mobility{"constant"};
+    double      m_area{0.0};   ///< Canh vung waypoint (m), 0 = tu tinh theo N
 
     NodeContainer          m_nodes;
     NetDeviceContainer     m_devices;
@@ -79,6 +81,7 @@ class DpcrExample
     void CreateDevices();
     void InstallInternetStack();
     void InstallApplications();
+    void SchedulePositionLog(double intervalS);
 };
 
 DpcrExample::DpcrExample()
@@ -90,7 +93,7 @@ DpcrExample::DpcrExample()
 bool
 DpcrExample::Configure(int argc, char** argv)
 {
-    SeedManager::SetSeed(12345);
+    SeedManager::SetSeed(42);
     CommandLine cmd(__FILE__);
     cmd.AddValue("size",         "Number of nodes",                m_size);
     cmd.AddValue("time",         "Simulation time (s)",            m_totalTime);
@@ -100,6 +103,7 @@ DpcrExample::Configure(int argc, char** argv)
     cmd.AddValue("printRoutes",  "Print routing tables",           m_printRoutes);
     cmd.AddValue("mobility",     "Mobility model: constant|waypoint", m_mobility);
     cmd.AddValue("compareAodv",  "Run AODV in parallel",           m_compareAodv);
+    cmd.AddValue("area",         "Waypoint area side (m), 0=auto", m_area);
     cmd.Parse(argc, argv);
     if (m_size < 2)          { std::cerr << "Error: size must be >= 2\n";              return false; }
     if (m_pGO <= 0.0 || m_pGO >= 1.0) { std::cerr << "Error: pGO in (0,1)\n";        return false; }
@@ -127,14 +131,31 @@ DpcrExample::SetupMobility(NodeContainer& nodes)
     }
     else
     {
-        mobility.SetPositionAllocator("ns3::RandomRectanglePositionAllocator",
-                                      "X", StringValue("ns3::UniformRandomVariable[Min=0.0|Max=500.0]"),
-                                      "Y", StringValue("ns3::UniformRandomVariable[Min=0.0|Max=500.0]"));
+        // Tu tinh canh vung neu chua truyen vao:
+        // area = N * pi * R^2 / k_neighbors, R=120m, k=12
+        // k=12 dam bao do ket noi tot cho giao thuc phan cum
+        double side = (m_area > 0.0) ? m_area
+                                     : std::sqrt(m_size * M_PI * 120.0 * 120.0 / 12.0);
+        std::string xRange = "ns3::UniformRandomVariable[Min=0.0|Max="
+                             + std::to_string(side) + "]";
+        std::string yRange = xRange;
+
+        // Tao allocator rieng cho initial placement va waypoint destination
+        // — phai dung cung 1 allocator duoc cau hinh day du voi range [0,side]
+        Ptr<RandomRectanglePositionAllocator> waypointAlloc =
+            CreateObject<RandomRectanglePositionAllocator>();
+        waypointAlloc->SetAttribute("X", StringValue(xRange));
+        waypointAlloc->SetAttribute("Y", StringValue(yRange));
+
+        mobility.SetPositionAllocator(waypointAlloc);
         mobility.SetMobilityModel("ns3::RandomWaypointMobilityModel",
                                   "Speed", StringValue("ns3::ConstantRandomVariable[Constant=20.0]"),
                                   "Pause", StringValue("ns3::ConstantRandomVariable[Constant=0.0]"),
                                   "PositionAllocator",
-                                  PointerValue(CreateObject<RandomRectanglePositionAllocator>()));
+                                  PointerValue(waypointAlloc));
+
+        NS_LOG_UNCOND("SetupMobility: waypoint area=" << side << "x" << side << "m"
+                      << "  nodes=" << m_size);
     }
     mobility.Install(nodes);
 }
@@ -264,6 +285,36 @@ DpcrExample::InstallApplications()
         });
 }
 
+// ─── SchedulePositionLog() ───────────────────────────────────────────────────
+// Ghi vi tri tat ca node ra stderr theo dinh ky.
+// Format: +{time}s -1 POS node={idx} x={x:.3f} y={y:.3f}
+// Visualizer se parse dong nay de ve node di chuyen theo thoi gian.
+
+void
+DpcrExample::SchedulePositionLog(double intervalS)
+{
+    double now = Simulator::Now().GetSeconds();
+    for (uint32_t i = 0; i < m_nodes.GetN(); ++i)
+    {
+        Ptr<MobilityModel> mob = m_nodes.Get(i)->GetObject<MobilityModel>();
+        if (!mob) continue;
+        Vector p = mob->GetPosition();
+        std::cerr << "+" << std::fixed << std::setprecision(9)
+                  << now << "s -1 POS"
+                  << " node=" << i
+                  << " x=" << std::setprecision(3) << p.x
+                  << " y=" << p.y
+                  << "\n";
+    }
+    // Lap lich lan ke tiep neu chua het simulation
+    if (now + intervalS < m_totalTime)
+    {
+        Simulator::Schedule(
+            Seconds(intervalS),
+            &DpcrExample::SchedulePositionLog, this, intervalS);
+    }
+}
+
 void
 DpcrExample::Run()
 {
@@ -271,6 +322,7 @@ DpcrExample::Run()
     CreateDevices();
     InstallInternetStack();
     InstallApplications();
+    SchedulePositionLog(0.5);   // log vi tri moi 0.5s
     Simulator::Stop(Seconds(m_totalTime));
     Simulator::Run();
     Simulator::Destroy();

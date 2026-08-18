@@ -271,6 +271,7 @@ class DpcrProtocol : public Ipv4RoutingProtocol
 
     // Local repair timers: dst → EventId
     std::map<Ipv4Address, EventId> m_localRepairTimers;
+    EventId m_orphanBackoffEvent;   ///< EventId cua orphan backoff timer
 
     // Local repair state: dst → {payload, failedHop}
     struct LocalRepairState

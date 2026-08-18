@@ -463,6 +463,15 @@ DpcrProtocol::RecvSetupGo(Ptr<Packet> /*p*/, Ipv4Address sender)
     m_clusterState.goList.insert(sender);
     m_clusterState.neighbors.insert(sender); // defensive; RecvPacket already does this
 
+    // Neu dang la ORPHAN va nhan duoc SETUP_GO hop le -> huy bo backoff timer,
+    // chap nhan lam GM (Orphan(vi) = 0 theo method.md muc 2.3)
+    if (m_clusterState.role == NodeRole::ORPHAN)
+    {
+        Simulator::Cancel(m_orphanBackoffEvent);
+        m_clusterState.role = NodeRole::GM;
+        NS_LOG_INFO("RecvSetupGo: ORPHAN -> GM (backoff cancelled), GO=" << sender);
+    }
+
     // Reply with SETUP_GM unicast
     DpcrHeader reply(MessageType::SETUP_GM, GetNodeId(), 0);
     Ptr<Packet> rp = Create<Packet>();
@@ -546,8 +555,9 @@ DpcrProtocol::HandleOrphan()
     double delay      = m_rng->GetValue(0.0, maxBackoff);
 
     // Cancel any stale orphan timer before scheduling a new one
-    m_orphanBackoffTimer.Cancel();
-    Simulator::Schedule(Seconds(delay), &DpcrProtocol::OrphanBackoffExpired, this);
+    Simulator::Cancel(m_orphanBackoffEvent);
+    m_orphanBackoffEvent = Simulator::Schedule(
+        Seconds(delay), &DpcrProtocol::OrphanBackoffExpired, this);
 
     NS_LOG_INFO("HandleOrphan: node is orphan, backoff=" << delay << "s");
 }
