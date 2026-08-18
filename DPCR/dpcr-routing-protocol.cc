@@ -420,8 +420,8 @@ DpcrProtocol::PrintRoutingTable(Ptr<OutputStreamWrapper> stream, Time::Unit /*un
 void
 DpcrProtocol::StartClusterSetup()
 {
-    // Reset cluster state for a fresh cycle
-    m_clusterState.Reset();
+    // Cluster state da duoc SoftReset trong DoHardFlush truoc khi goi ham nay.
+    // Chi reset orphan guard — KHONG goi Reset() lai de tranh xoa shadowNeighbors.
     m_orphanHandled = false;
 
     // Sample RNG to decide initial role
@@ -489,15 +489,31 @@ DpcrProtocol::RecvSetupGm(Ptr<Packet> /*p*/, Ipv4Address sender)
 void
 DpcrProtocol::ComputeNM()
 {
+    // === Deferred Hard Flush ===
+    // Chi thuc hien khi day la chu ky thu 2 tro di (m_hardFlushCycle >= 2),
+    // tuc la DoHardFlush() da duoc goi it nhat 1 lan truoc do.
+    // Chu ky dau tien (m_hardFlushCycle==1): KHONG flush — routing table
+    // vua duoc build trong T_setup dau tien, can giu lai de DATA di duoc.
+    if (m_hardFlushCycle >= 2)
+    {
+        size_t flushed = m_routingTable.Flush();
+        m_clusterState.shadowNeighbors.clear();
+        NS_LOG_INFO("ComputeNM: Hard Flush executed, flushed=" << flushed << " RT entries");
+        if (m_metrics)
+            m_metrics->OnHardFlush(flushed);
+    }
+    else
+    {
+        NS_LOG_INFO("ComputeNM: cycle 1 — skipping Hard Flush (initial setup)");
+    }
+
     m_clusterState.nmSet.clear();
 
     // nmSet = all GM neighbors (neighbors that are not themselves GOs)
     for (const Ipv4Address& u : m_clusterState.neighbors)
     {
         if (m_clusterState.goList.count(u) == 0)
-        {
             m_clusterState.nmSet.insert(u);
-        }
     }
 
     // A GM with no border neighbors is "silent" — it won't forward RREQs
@@ -507,7 +523,6 @@ DpcrProtocol::ComputeNM()
     NS_LOG_INFO("ComputeNM: nmSet.size=" << m_clusterState.nmSet.size()
                 << " isSilent=" << m_clusterState.isSilent);
 
-    // Check whether this node has ended up isolated
     HandleOrphan();
 }
 
@@ -1125,38 +1140,38 @@ DpcrProtocol::DoHardFlush()
 {
     NS_LOG_FUNCTION(this);
 
-    // Req 5.1: flush routing table synchronously, capture entry count
-    size_t flushed = m_routingTable.Flush();
+    // Deferred Flush: CHUA xoa RT ngay.
+    // RT cu van con hieu luc trong suot T_setup (400ms) de goi DATA tiep tuc
+    // di duoc tren topology cu trong khi cluster moi dang hinh thanh.
+    // Viec xoa RT that su duoc thuc hien trong ComputeNM() sau khi cluster
+    // moi da on dinh tai t = k*T_cycle + T_setup.
+    //   RT_u(t) = empty  tai  t = k*T_cycle + T_setup   (k in N)
 
     NS_LOG_INFO("DoHardFlush: cycle=" << m_hardFlushCycle
                 << " node=" << GetLocalAddress()
-                << " flushed=" << flushed << " routing entries");
+                << " deferred — RT kept until ComputeNM()");
 
-    // Req 5.2: reset cluster state — clears GO_List, NM(v), GM(v), role
-    m_clusterState.Reset();
+    // SoftReset: sao luu neighbors vao shadowNeighbors roi xoa,
+    // xoa cluster state nhung de IsForwardEligible() dung shadowNeighbors
+    // trong T_setup neu can (qua refNeighbors trong ComputeNM).
+    m_clusterState.SoftReset();
+    // Sau SoftReset, neighbors da duoc xoa (chi shadowNeighbors con)
+    // — RecvPacket se tu dong them lai neighbors moi trong T_setup.
 
-    // Also invalidate RREQ cache — entries from the old cycle are stale
+    // Xoa RREQ cache va in-flight set — cac entry cu ky truoc la stale
     m_rreqCache.Clear();
-
-    // Clear the in-flight RREQ tracking set
     m_pendingRreq.clear();
 
-    // Req 5.3: mark pending packets as "waiting new cycle" instead of dropping
+    // Danh dau pending packets cho chu ky moi
     m_pendingQueue.MarkWaitingNewCycle();
 
-    // Metrics
-    if (m_metrics)
-    {
-        m_metrics->OnHardFlush(flushed);
-    }
-
-    // Advance cycle counter
+    // Advance cycle counter (metrics ghi nhan sau khi flush that su trong ComputeNM)
     ++m_hardFlushCycle;
 
-    // Req 5.2: restart cluster-setup phase for the new cycle
+    // Khoi dong cluster-setup cho chu ky moi
     StartClusterSetup();
 
-    // Arm the next periodic flush
+    // Arm next flush
     ScheduleHardFlush();
 }
 

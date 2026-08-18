@@ -28,10 +28,12 @@ Các node GM mà tập $NM(v) = \emptyset$ sẽ ở trạng thái câm lặng kh
 
 Mạng DPCR hoạt động theo các chu kỳ (Cycle). Tại đầu mỗi chu kỳ, mạng thực hiện thiết lập lại đồ thị.
 
-### 2.1 Xóa sạch Bộ nhớ (Hard Flush)
-Tại mốc bắt đầu chu kỳ $T_{cycle}$, toàn bộ bảng định tuyến $RT$ tại mọi node bị xóa đồng bộ[cite: 3]:
-$$RT_u(t) = \emptyset \quad \forall t \equiv 0 \pmod{T_{cycle}}$$
-Cơ chế này triệt tiêu các tuyến đường lỗi thời và giải phóng tối đa RAM[cite: 3].
+### 2.1 Chuyển giao và Xóa sạch (Swap & Hard Flush)
+Khi chu kỳ $T_{cycle}$ bắt đầu, mạng **không** xóa Bảng định tuyến ngay lập tức. Thay vào đó, thuật toán kích hoạt pha Phân cụm (bốc thăm, gửi \`SETUP_GO\`, đếm $T_{setup}$) trong khi vẫn duy trì Bảng định tuyến của chu kỳ cũ như một **bộ đệm bóng**. Trong suốt $T_{setup}$, nếu có gói DATA sinh ra, gói vẫn được định tuyến trên bảng cũ — không bị mất[cite: 3].
+
+Khi cửa sổ $T_{setup}$ kết thúc, các node GM sử dụng phương trình (6) trên tập dữ liệu của bộ đệm bóng để lọc Gateway Biên giới (**NM**). Sau đó, thuật toán thực hiện hoán đổi (Swap), ghi đè toàn bộ dữ liệu từ bộ đệm bóng sang bộ đệm chính. Chỉ tại thời điểm chuyển giao này, Bảng định tuyến $RT$ cũ mới chính thức bị xóa bỏ hoàn toàn (Hard Flush) để ép các luồng dữ liệu tiếp theo phải tìm đường trên một cấu trúc Backbone mới nhất[cite: 3]:
+$$RT_u(t) = \emptyset \quad \text{tại } t = k \cdot T_{cycle} + T_{setup} \quad (k \in \mathbb{N})$$
+Cơ chế này triệt tiêu các tuyến đường lỗi thời, giải phóng tối đa RAM, đồng thời loại bỏ hoàn toàn khoảng trống định tuyến (routing blackout) vốn xảy ra khi xóa bảng ngay tại $t = k \cdot T_{cycle}$[cite: 3].
 
 ### 2.2 Khởi tạo Phân tán
 Vai trò ban đầu được thực thi hoàn toàn phân tán bằng hàm xác suất tĩnh không cần bản tin trao đổi[cite: 3]:

@@ -61,14 +61,33 @@ struct ClusterState
     std::set<Ipv4Address> neighbors; ///< N(v): tất cả láng giềng đang nghe thấy
     bool                  isSilent{false}; ///< NM(v)==∅ && role==GM → không forward RREQ
 
+    /// Xoa sach hoan toan — dung sau ComputeNM() khi cluster moi da on dinh
     void Reset()
     {
         goList.clear();
         gmMembers.clear();
         nmSet.clear();
+        neighbors.clear();
         role     = NodeRole::GM;
         isSilent = false;
     }
+
+    /// Soft Reset — dung khi bat dau chu ky moi (tai t = k*T_cycle):
+    /// Luu neighbors vao shadowNeighbors, xoa trang thai cluster,
+    /// NHUNG giu lai neighbors de RREQ forwarding van hoat dong trong T_setup.
+    void SoftReset()
+    {
+        shadowNeighbors = neighbors;   // sao luu truoc khi xoa
+        neighbors.clear();             // xoa de tich luy moi trong T_setup
+        goList.clear();
+        gmMembers.clear();
+        nmSet.clear();
+        role     = NodeRole::GM;
+        isSilent = false;
+        // RecvPacket se tu dong them lai neighbors moi khi nhan SETUP_GO/GM
+    }
+
+    std::set<Ipv4Address> shadowNeighbors; ///< Backup neighbors tu chu ky truoc
 };
 
 // ─── RreqCache ───────────────────────────────────────────────────────────────
