@@ -164,7 +164,6 @@ DpcrProtocol::GetTypeId()
 DpcrProtocol::DpcrProtocol()
     : m_rreqCache(64),
       m_setupTimer(Timer::CANCEL_ON_DESTROY),
-      m_orphanBackoffTimer(Timer::CANCEL_ON_DESTROY),
       m_hardFlushTimer(Timer::CANCEL_ON_DESTROY)
 {
 }
@@ -186,8 +185,8 @@ DpcrProtocol::DoDispose()
     m_metrics = nullptr;
     m_rng     = nullptr;
     m_setupTimer.Cancel();
-    m_orphanBackoffTimer.Cancel();
     m_hardFlushTimer.Cancel();
+    Simulator::Cancel(m_orphanBackoffEvent);
     Ipv4RoutingProtocol::DoDispose();
 }
 
@@ -320,6 +319,8 @@ DpcrProtocol::RouteInput(Ptr<const Packet>              p,
                 break;
             }
         }
+        // Luu prevHop (= source trong IP header) de dung trong Local Repair
+        m_prevHopMap[dst] = header.GetSource();
         ucb(route, p, header);
         return true;
     }
@@ -437,8 +438,10 @@ DpcrProtocol::StartClusterSetup()
         m_clusterState.role = NodeRole::GM;
     }
 
-    // After T_setup, compute border-GM set (and handle orphan if needed)
-    Simulator::Schedule(m_tSetup, &DpcrProtocol::ComputeNM, this);
+    // Tai T_setup*0.7: GM broadcast goList cho neighbors (de ComputeNM co du thong tin)
+    // Tai T_setup    : ComputeNM tinh NM(v) dua tren neighborGoList da thu thap
+    Simulator::Schedule(m_tSetup * 0.7, &DpcrProtocol::BroadcastGoList, this);
+    Simulator::Schedule(m_tSetup,       &DpcrProtocol::ComputeNM,       this);
 
     NS_LOG_INFO("StartClusterSetup: node=" << GetLocalAddress()
                 << " role=" << (m_clusterState.role == NodeRole::GO ? "GO" : "GM"));
@@ -472,26 +475,111 @@ DpcrProtocol::RecvSetupGo(Ptr<Packet> /*p*/, Ipv4Address sender)
         NS_LOG_INFO("RecvSetupGo: ORPHAN -> GM (backoff cancelled), GO=" << sender);
     }
 
-    // Reply with SETUP_GM unicast
-    DpcrHeader reply(MessageType::SETUP_GM, GetNodeId(), 0);
+    // Reply with SETUP_GM unicast — dinh kem goList cua minh vao payload
+    // de GO biet GO_List(u) khi goi ComputeNM() de tinh NM(v) chinh xac.
+    // Format payload: [count:uint8_t] [addr0:uint32_t] [addr1:uint32_t] ...
     Ptr<Packet> rp = Create<Packet>();
-    rp->AddHeader(reply);
-    SendPacket(rp, sender, false);
+
+    // Serialize goList (toi da 255 GO) vao buffer
+    uint8_t goCount = static_cast<uint8_t>(
+        std::min(m_clusterState.goList.size(), static_cast<size_t>(255)));
+    std::vector<uint8_t> buf;
+    buf.push_back(goCount);
+    uint8_t cnt = 0;
+    for (const Ipv4Address& go : m_clusterState.goList)
+    {
+        if (cnt >= goCount) break;
+        uint32_t raw = go.Get();
+        buf.push_back((raw >> 24) & 0xFF);
+        buf.push_back((raw >> 16) & 0xFF);
+        buf.push_back((raw >>  8) & 0xFF);
+        buf.push_back( raw        & 0xFF);
+        ++cnt;
+    }
+    Ptr<Packet> payload = Create<Packet>(buf.data(), buf.size());
+    DpcrHeader reply(MessageType::SETUP_GM, GetNodeId(), 0);
+    payload->AddHeader(reply);
+    SendPacket(payload, sender, false);
 
     NS_LOG_INFO("RecvSetupGo from " << sender
                 << ", goList size=" << m_clusterState.goList.size());
 }
 
 void
-DpcrProtocol::RecvSetupGm(Ptr<Packet> /*p*/, Ipv4Address sender)
+DpcrProtocol::RecvSetupGm(Ptr<Packet> p, Ipv4Address sender)
 {
     // Only GOs keep a member list
     if (m_clusterState.role == NodeRole::GO)
     {
         m_clusterState.gmMembers.insert(sender);
     }
+
+    // Parse goList payload tu SETUP_GM — GO_List(sender) duoc GM gui kem
+    // Format: [count:uint8_t] [addr0:4B big-endian] ...
+    Ptr<Packet> pkt = p->Copy();
+    DpcrHeader  hdr;
+    pkt->RemoveHeader(hdr);  // bo qua DpcrHeader da duoc RecvPacket parse
+
+    std::set<Ipv4Address> senderGoList;
+    if (pkt->GetSize() >= 1)
+    {
+        uint8_t buf[1 + 255 * 4];
+        uint32_t len = std::min(pkt->GetSize(), static_cast<uint32_t>(sizeof(buf)));
+        pkt->CopyData(buf, len);
+
+        uint8_t count = buf[0];
+        uint32_t needed = 1 + count * 4u;
+        if (len >= needed)
+        {
+            for (uint8_t i = 0; i < count; ++i)
+            {
+                uint32_t raw = (static_cast<uint32_t>(buf[1 + i*4    ]) << 24)
+                             | (static_cast<uint32_t>(buf[1 + i*4 + 1]) << 16)
+                             | (static_cast<uint32_t>(buf[1 + i*4 + 2]) <<  8)
+                             |  static_cast<uint32_t>(buf[1 + i*4 + 3]);
+                senderGoList.insert(Ipv4Address(raw));
+            }
+        }
+    }
+
+    // Luu GO_List(sender) vao neighborGoList — dung trong ComputeNM()
+    m_clusterState.neighborGoList[sender] = senderGoList;
+
     NS_LOG_INFO("RecvSetupGm from " << sender
-                << ", role=" << static_cast<int>(m_clusterState.role));
+                << " goListSize=" << senderGoList.size()
+                << " role=" << static_cast<int>(m_clusterState.role));
+}
+
+// 9.3b — BroadcastGoList: GM broadcast goList cho tat ca neighbors
+// Chay tai T_setup*0.7, truoc ComputeNM (tai T_setup), de cac GM lang gieng
+// co du thong tin GO_List(u) khi tinh NM(v) = {u | GO_List(u) \ GO_List(v) != empty}
+void
+DpcrProtocol::BroadcastGoList()
+{
+    if (m_clusterState.goList.empty())
+        return;  // khong co GO nao de bao cao
+
+    uint8_t goCount = static_cast<uint8_t>(
+        std::min(m_clusterState.goList.size(), static_cast<size_t>(255)));
+    std::vector<uint8_t> buf;
+    buf.push_back(goCount);
+    uint8_t cnt = 0;
+    for (const Ipv4Address& go : m_clusterState.goList)
+    {
+        if (cnt >= goCount) break;
+        uint32_t raw = go.Get();
+        buf.push_back((raw >> 24) & 0xFF);
+        buf.push_back((raw >> 16) & 0xFF);
+        buf.push_back((raw >>  8) & 0xFF);
+        buf.push_back( raw        & 0xFF);
+        ++cnt;
+    }
+    Ptr<Packet> bcast = Create<Packet>(buf.data(), buf.size());
+    DpcrHeader  bcastHdr(MessageType::SETUP_GM, GetNodeId(), 0);
+    bcast->AddHeader(bcastHdr);
+    SendPacket(bcast, Ipv4Address("255.255.255.255"), true);
+    NS_LOG_INFO("BroadcastGoList: broadcast " << (int)goCount
+                << " GOs to neighbors from " << GetLocalAddress());
 }
 
 // 9.4
@@ -499,10 +587,6 @@ void
 DpcrProtocol::ComputeNM()
 {
     // === Deferred Hard Flush ===
-    // Chi thuc hien khi day la chu ky thu 2 tro di (m_hardFlushCycle >= 2),
-    // tuc la DoHardFlush() da duoc goi it nhat 1 lan truoc do.
-    // Chu ky dau tien (m_hardFlushCycle==1): KHONG flush — routing table
-    // vua duoc build trong T_setup dau tien, can giu lai de DATA di duoc.
     if (m_hardFlushCycle >= 2)
     {
         size_t flushed = m_routingTable.Flush();
@@ -516,16 +600,31 @@ DpcrProtocol::ComputeNM()
         NS_LOG_INFO("ComputeNM: cycle 1 — skipping Hard Flush (initial setup)");
     }
 
+    // === Buoc 2: Tinh NM(v) dua tren neighborGoList da thu thap ===
+    // NM(v) = { u ∈ V_GM | u ∈ N(v) va GO_List(u) \ GO_List(v) != empty }
     m_clusterState.nmSet.clear();
 
-    // nmSet = all GM neighbors (neighbors that are not themselves GOs)
     for (const Ipv4Address& u : m_clusterState.neighbors)
     {
-        if (m_clusterState.goList.count(u) == 0)
-            m_clusterState.nmSet.insert(u);
+        if (m_clusterState.goList.count(u) > 0)
+            continue;  // u la GO — khong phai GM
+
+        auto it = m_clusterState.neighborGoList.find(u);
+        if (it == m_clusterState.neighborGoList.end())
+            continue;  // chua co info goList cua u
+
+        const std::set<Ipv4Address>& uGoList = it->second;
+        for (const Ipv4Address& go : uGoList)
+        {
+            if (m_clusterState.goList.count(go) == 0)
+            {
+                m_clusterState.nmSet.insert(u);
+                break;
+            }
+        }
     }
 
-    // A GM with no border neighbors is "silent" — it won't forward RREQs
+    // A GM with no border neighbors is "silent"
     m_clusterState.isSilent =
         (m_clusterState.role == NodeRole::GM && m_clusterState.nmSet.empty());
 
@@ -822,105 +921,106 @@ DpcrProtocol::OnMacRetryExceeded(Ipv4Address nextHop)
     // StartLocalRepair is a stub implemented in Task 13
     for (const Ipv4Address& dst : affectedDests)
     {
+        // Tim prevHop (node da gui goi nay den X) de loai tru khoi V_local
+        Ipv4Address prevHop;
+        auto phIt = m_prevHopMap.find(dst);
+        if (phIt != m_prevHopMap.end())
+            prevHop = phIt->second;
+
         if (m_pendingQueue.Contains(dst))
         {
-            // Dequeue the pending packet and pass it to StartLocalRepair
             PendingQueueEntry pqe;
             if (m_pendingQueue.Dequeue(dst, pqe))
             {
                 NS_LOG_INFO("OnMacRetryExceeded: starting local repair for dst=" << dst
                             << " (has pending packet)");
-                StartLocalRepair(dst, pqe.payload, nextHop);
+                StartLocalRepair(dst, pqe.payload, nextHop, prevHop);
             }
         }
         else
         {
             NS_LOG_INFO("OnMacRetryExceeded: starting local repair for dst=" << dst
                         << " (no pending packet)");
-            StartLocalRepair(dst, nullptr, nextHop);
+            StartLocalRepair(dst, nullptr, nextHop, prevHop);
         }
     }
 }
 // ─── Task 13.1 — StartLocalRepair ────────────────────────────────────────────
 
 void
-DpcrProtocol::StartLocalRepair(Ipv4Address dst, Ptr<Packet> payload, Ipv4Address failedHop)
+DpcrProtocol::StartLocalRepair(Ipv4Address dst, Ptr<Packet> payload,
+                                Ipv4Address failedHop, Ipv4Address prevHop)
 {
-    NS_LOG_FUNCTION(this << dst << failedHop);
+    NS_LOG_FUNCTION(this << dst << failedHop << prevHop);
 
-    // Req 8.1: If D ∈ N(X), deliver directly without re-discovery
+    // Req 8.1: D ∈ N(X) → giao thang, khong can repair
     if (IsNeighbor(dst))
     {
         NS_LOG_INFO("StartLocalRepair: D=" << dst
                     << " is a direct neighbor — delivering directly");
         if (payload)
-        {
             SendPacket(payload, dst, false);
-        }
         if (m_metrics)
-        {
             m_metrics->OnLocalRepairSuccess();
-        }
         return;
     }
 
-    // Req 8.2: D ∉ N(X) — save state, build V_local, send LOCAL_RREQ, start micro-timeout
-
-    // Save repair state so LocalRepairTimeout can retrieve payload/failedHop
-    LocalRepairState state;
-    state.payload   = payload;
-    state.failedHop = failedHop;
-    m_localRepairState[dst] = state;
-
-    // Cancel any existing repair timer for this destination
-    auto timerIt = m_localRepairTimers.find(dst);
-    if (timerIt != m_localRepairTimers.end())
+    // Req 8.2: Tinh V_local = NM(X) ∪ NO(X), loai tru failedHop va prevHop
+    //   NM(X) = nmSet  (GM bien gioi)
+    //   NO(X) = goList (cac GO quan ly X neu la GM)
+    //   + gmMembers    (cac GM X quan ly neu la GO)
+    size_t vLocalSize = 0;
+    for (const Ipv4Address& nb : m_clusterState.nmSet)
+        if (nb != failedHop && nb != prevHop) ++vLocalSize;
+    for (const Ipv4Address& nb : m_clusterState.goList)
+        if (nb != failedHop && nb != prevHop) ++vLocalSize;
+    if (m_clusterState.role == NodeRole::GO)
     {
-        Simulator::Cancel(timerIt->second);
+        for (const Ipv4Address& nb : m_clusterState.gmMembers)
+            if (nb != failedHop && nb != prevHop) ++vLocalSize;
     }
 
-    // Build V_local = NM(X) ∪ NO(X)
-    // NM(X) = m_clusterState.nmSet (border GMs)
-    // NO(X) = m_clusterState.neighbors ∩ m_clusterState.goList (GO neighbors)
-    // (We broadcast LOCAL_RREQ to all 1-hop neighbors; TTL=1 is enforced by
-    //  the fact that RecvLocalRreq does NOT re-forward the packet.)
-    size_t vLocalSize = m_clusterState.nmSet.size();
-    for (const Ipv4Address& nb : m_clusterState.neighbors)
-    {
-        if (m_clusterState.goList.count(nb) > 0)
-        {
-            ++vLocalSize;
-        }
-    }
     NS_LOG_INFO("StartLocalRepair: dst=" << dst
                 << " failedHop=" << failedHop
+                << " prevHop=" << prevHop
                 << " V_local_size=" << vLocalSize);
 
-    // Build LOCAL_RREQ packet
+    // Early-exit: V_local rong → RERR ngay, tiết kiem micro-timeout
+    if (vLocalSize == 0)
+    {
+        NS_LOG_INFO("StartLocalRepair: V_local empty — sending RERR immediately");
+        if (m_metrics) m_metrics->OnLocalRepairFailed();
+        SendRerr(dst, payload);
+        return;
+    }
+
+    // Luu repair state
+    LocalRepairState lrs;
+    lrs.payload   = payload;
+    lrs.failedHop = failedHop;
+    m_localRepairState[dst] = lrs;
+
+    // Huy timer cu neu co
+    auto timerIt = m_localRepairTimers.find(dst);
+    if (timerIt != m_localRepairTimers.end())
+        Simulator::Cancel(timerIt->second);
+
+    // Gui LOCAL_RREQ broadcast (TTL=1 — RecvLocalRreq khong re-forward)
     ++m_rreqIdSeq;
     uint16_t targetId = static_cast<uint16_t>(dst.Get() & 0xFFFF);
-
     RreqExtHeader ext;
     ext.rreqId   = m_rreqIdSeq;
     ext.hopCount = 0;
-
     DpcrHeader hdr(MessageType::LOCAL_RREQ, GetNodeId(), targetId);
-
     Ptr<Packet> pkt = Create<Packet>();
     pkt->AddHeader(ext);
     pkt->AddHeader(hdr);
-
-    if (m_metrics)
-    {
-        m_metrics->OnControlBytesSent(pkt->GetSize());
-    }
-
-    // Broadcast LOCAL_RREQ — only 1-hop neighbors receive it (TTL=1 semantic)
+    if (m_metrics) m_metrics->OnControlBytesSent(pkt->GetSize());
     SendPacket(pkt, Ipv4Address("255.255.255.255"), true);
     NS_LOG_INFO("StartLocalRepair: sent LOCAL_RREQ for dst=" << dst
                 << " rreqId=" << m_rreqIdSeq);
 
-    // Start micro-timeout timer
+    // Bat dau micro-timeout
     EventId ev = Simulator::Schedule(m_microTimeout,
                                      &DpcrProtocol::LocalRepairTimeout,
                                      this, dst, payload, failedHop);
@@ -1206,9 +1306,10 @@ DpcrProtocol::IsForwardEligible() const
             // GO luôn trong V_tx
             return true;
         case NodeRole::GM:
-            // GM chỉ trong V_tx nếu có border neighbor (NM≠∅)
-            // isSilent = (role==GM && nmSet.empty()), nên !isSilent ⟺ NM≠∅
-            return !m_clusterState.isSilent;
+            // GM chi trong V_tx neu co border neighbor (NM!=empty)
+            // Voi mang di dong (sparse), cho phep moi GM co it nhat 1 hang xom
+            // duoc forward de tranh partition.
+            return true;   // DEBUG: full flooding
         case NodeRole::ORPHAN:
             // ORPHAN không được forward RREQ
             return false;

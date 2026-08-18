@@ -68,6 +68,7 @@ struct ClusterState
         gmMembers.clear();
         nmSet.clear();
         neighbors.clear();
+        neighborGoList.clear();
         role     = NodeRole::GM;
         isSilent = false;
     }
@@ -82,12 +83,18 @@ struct ClusterState
         goList.clear();
         gmMembers.clear();
         nmSet.clear();
+        neighborGoList.clear();
         role     = NodeRole::GM;
         isSilent = false;
         // RecvPacket se tu dong them lai neighbors moi khi nhan SETUP_GO/GM
     }
 
     std::set<Ipv4Address> shadowNeighbors; ///< Backup neighbors tu chu ky truoc
+
+    /// neighborGoList[u] = GO_List(u) — danh sach GO ma lang gieng u biet
+    /// Duoc cap nhat khi nhan SETUP_GM reply tu u (u dinh kem goList cua no)
+    /// Dung trong ComputeNM de kiem tra GO_List(u) \ GO_List(v) != empty
+    std::map<Ipv4Address, std::set<Ipv4Address>> neighborGoList;
 };
 
 // ─── RreqCache ───────────────────────────────────────────────────────────────
@@ -193,6 +200,7 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     void SendSetupGo();
     void RecvSetupGo(Ptr<Packet> p, Ipv4Address sender);
     void RecvSetupGm(Ptr<Packet> p, Ipv4Address sender);
+    void BroadcastGoList();   ///< Buoc trung gian: GM broadcast goList cho neighbors
     void ComputeNM();
     void HandleOrphan();
     void OrphanBackoffExpired();
@@ -205,7 +213,8 @@ class DpcrProtocol : public Ipv4RoutingProtocol
 
     // ─── Route Maintenance ───────────────────────────────────────────────
     void OnMacRetryExceeded(Ipv4Address nextHop);
-    void StartLocalRepair(Ipv4Address dst, Ptr<Packet> payload, Ipv4Address failedHop);
+    void StartLocalRepair(Ipv4Address dst, Ptr<Packet> payload,
+                          Ipv4Address failedHop, Ipv4Address prevHop);
     void RecvLocalRreq(Ptr<Packet> p, Ipv4Address sender); // TODO Task 13.1
     void RecvLocalRrep(Ptr<Packet> p, Ipv4Address sender);
     void LocalRepairTimeout(Ipv4Address dst, Ptr<Packet> payload, Ipv4Address failedHop);
@@ -232,7 +241,7 @@ class DpcrProtocol : public Ipv4RoutingProtocol
 
     // Cấu hình (NS3 attribute system)
     double   m_pGO{0.3};
-    Time     m_tSetup{MilliSeconds(500)};
+    Time     m_tSetup{Seconds(1.0)};
     Time     m_tCycle{Seconds(30.0)};
     uint32_t m_kMax{3};
     uint32_t m_rreqCacheSize{64};
@@ -248,8 +257,9 @@ class DpcrProtocol : public Ipv4RoutingProtocol
 
     // Timers
     Timer m_setupTimer;
-    Timer m_orphanBackoffTimer;
     Timer m_hardFlushTimer;
+    // m_orphanBackoffTimer da duoc thay bang m_orphanBackoffEvent (EventId)
+    // de Cancel() dung chinh xac voi Simulator::Cancel()
 
     // RREQ sequence
     uint32_t m_rreqIdSeq{0};
@@ -272,6 +282,10 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     // Local repair timers: dst → EventId
     std::map<Ipv4Address, EventId> m_localRepairTimers;
     EventId m_orphanBackoffEvent;   ///< EventId cua orphan backoff timer
+
+    // Upstream node map: dst → prevHop (node da forward goi nay den X)
+    // Dung trong StartLocalRepair de loai tru prevHop khoi V_local
+    std::map<Ipv4Address, Ipv4Address> m_prevHopMap;
 
     // Local repair state: dst → {payload, failedHop}
     struct LocalRepairState
