@@ -438,10 +438,14 @@ DpcrProtocol::StartClusterSetup()
         m_clusterState.role = NodeRole::GM;
     }
 
-    // Tai T_setup*0.7: GM broadcast goList cho neighbors (de ComputeNM co du thong tin)
-    // Tai T_setup    : ComputeNM tinh NM(v) dua tren neighborGoList da thu thap
-    Simulator::Schedule(m_tSetup * 0.7, &DpcrProtocol::BroadcastGoList, this);
-    Simulator::Schedule(m_tSetup,       &DpcrProtocol::ComputeNM,       this);
+    // Schedule 2-phase cluster setup:
+    //   T_phase1 = 50ms : GO/GM broadcast da lan truyen xong → EndPhase1
+    //                     Ket thuc phase 1, kiem tra orphan, khoi dong backoff
+    //   T_phase1+T_phase2 = 170ms : ComputeNM
+    //                     Orphan backoff (toi da 110ms) da ket thuc
+    //                     Chot isSilent, Hard Flush RT
+    Simulator::Schedule(m_tPhase1,            &DpcrProtocol::EndPhase1, this);
+    Simulator::Schedule(m_tPhase1 + m_tPhase2, &DpcrProtocol::ComputeNM,  this);
 
     NS_LOG_INFO("StartClusterSetup: node=" << GetLocalAddress()
                 << " role=" << (m_clusterState.role == NodeRole::GO ? "GO" : "GM"));
@@ -462,12 +466,11 @@ DpcrProtocol::SendSetupGo()
 void
 DpcrProtocol::RecvSetupGo(Ptr<Packet> /*p*/, Ipv4Address sender)
 {
-    // Record this neighbor as a GO
+    // Ghi sender vao goList (bộ đệm bóng — swap vao main khi T_setup ket thuc)
     m_clusterState.goList.insert(sender);
-    m_clusterState.neighbors.insert(sender); // defensive; RecvPacket already does this
+    m_clusterState.neighbors.insert(sender);
 
-    // Neu dang la ORPHAN va nhan duoc SETUP_GO hop le -> huy bo backoff timer,
-    // chap nhan lam GM (Orphan(vi) = 0 theo method.md muc 2.3)
+    // Neu dang la ORPHAN va nhan duoc SETUP_GO → huy backoff, quay lai GM
     if (m_clusterState.role == NodeRole::ORPHAN)
     {
         Simulator::Cancel(m_orphanBackoffEvent);
@@ -475,90 +478,11 @@ DpcrProtocol::RecvSetupGo(Ptr<Packet> /*p*/, Ipv4Address sender)
         NS_LOG_INFO("RecvSetupGo: ORPHAN -> GM (backoff cancelled), GO=" << sender);
     }
 
-    // Reply with SETUP_GM unicast — dinh kem goList cua minh vao payload
-    // de GO biet GO_List(u) khi goi ComputeNM() de tinh NM(v) chinh xac.
-    // Format payload: [count:uint8_t] [addr0:uint32_t] [addr1:uint32_t] ...
-    Ptr<Packet> rp = Create<Packet>();
-
-    // Serialize goList (toi da 255 GO) vao buffer
-    uint8_t goCount = static_cast<uint8_t>(
-        std::min(m_clusterState.goList.size(), static_cast<size_t>(255)));
-    std::vector<uint8_t> buf;
-    buf.push_back(goCount);
-    uint8_t cnt = 0;
-    for (const Ipv4Address& go : m_clusterState.goList)
-    {
-        if (cnt >= goCount) break;
-        uint32_t raw = go.Get();
-        buf.push_back((raw >> 24) & 0xFF);
-        buf.push_back((raw >> 16) & 0xFF);
-        buf.push_back((raw >>  8) & 0xFF);
-        buf.push_back( raw        & 0xFF);
-        ++cnt;
-    }
-    Ptr<Packet> payload = Create<Packet>(buf.data(), buf.size());
-    DpcrHeader reply(MessageType::SETUP_GM, GetNodeId(), 0);
-    payload->AddHeader(reply);
-    SendPacket(payload, sender, false);
-
-    NS_LOG_INFO("RecvSetupGo from " << sender
-                << ", goList size=" << m_clusterState.goList.size());
-}
-
-void
-DpcrProtocol::RecvSetupGm(Ptr<Packet> p, Ipv4Address sender)
-{
-    // Only GOs keep a member list
-    if (m_clusterState.role == NodeRole::GO)
-    {
-        m_clusterState.gmMembers.insert(sender);
-    }
-
-    // Parse goList payload tu SETUP_GM — GO_List(sender) duoc GM gui kem
-    // Format: [count:uint8_t] [addr0:4B big-endian] ...
-    Ptr<Packet> pkt = p->Copy();
-    DpcrHeader  hdr;
-    pkt->RemoveHeader(hdr);  // bo qua DpcrHeader da duoc RecvPacket parse
-
-    std::set<Ipv4Address> senderGoList;
-    if (pkt->GetSize() >= 1)
-    {
-        uint8_t buf[1 + 255 * 4];
-        uint32_t len = std::min(pkt->GetSize(), static_cast<uint32_t>(sizeof(buf)));
-        pkt->CopyData(buf, len);
-
-        uint8_t count = buf[0];
-        uint32_t needed = 1 + count * 4u;
-        if (len >= needed)
-        {
-            for (uint8_t i = 0; i < count; ++i)
-            {
-                uint32_t raw = (static_cast<uint32_t>(buf[1 + i*4    ]) << 24)
-                             | (static_cast<uint32_t>(buf[1 + i*4 + 1]) << 16)
-                             | (static_cast<uint32_t>(buf[1 + i*4 + 2]) <<  8)
-                             |  static_cast<uint32_t>(buf[1 + i*4 + 3]);
-                senderGoList.insert(Ipv4Address(raw));
-            }
-        }
-    }
-
-    // Luu GO_List(sender) vao neighborGoList — dung trong ComputeNM()
-    m_clusterState.neighborGoList[sender] = senderGoList;
-
-    NS_LOG_INFO("RecvSetupGm from " << sender
-                << " goListSize=" << senderGoList.size()
-                << " role=" << static_cast<int>(m_clusterState.role));
-}
-
-// 9.3b — BroadcastGoList: GM broadcast goList cho tat ca neighbors
-// Chay tai T_setup*0.7, truoc ComputeNM (tai T_setup), de cac GM lang gieng
-// co du thong tin GO_List(u) khi tinh NM(v) = {u | GO_List(u) \ GO_List(v) != empty}
-void
-DpcrProtocol::BroadcastGoList()
-{
-    if (m_clusterState.goList.empty())
-        return;  // khong co GO nao de bao cao
-
+    // Broadcast SETUP_GM kem goList cua minh cho tat ca neighbors:
+    //   - GO nhan duoc → ghi vao gmMembers (NO)
+    //   - GM lang gieng nhan duoc → kiem tra NM: neu goList(sender) co GO
+    //     ngoai goList(minh) thi dua sender vao nmSet
+    // Format payload: [count:uint8_t] [addr:4B big-endian] x count
     uint8_t goCount = static_cast<uint8_t>(
         std::min(m_clusterState.goList.size(), static_cast<size_t>(255)));
     std::vector<uint8_t> buf;
@@ -575,11 +499,129 @@ DpcrProtocol::BroadcastGoList()
         ++cnt;
     }
     Ptr<Packet> bcast = Create<Packet>(buf.data(), buf.size());
-    DpcrHeader  bcastHdr(MessageType::SETUP_GM, GetNodeId(), 0);
-    bcast->AddHeader(bcastHdr);
+    DpcrHeader  reply(MessageType::SETUP_GM, GetNodeId(), 0);
+    bcast->AddHeader(reply);
+    // BROADCAST — khong phai unicast ve GO
     SendPacket(bcast, Ipv4Address("255.255.255.255"), true);
-    NS_LOG_INFO("BroadcastGoList: broadcast " << (int)goCount
-                << " GOs to neighbors from " << GetLocalAddress());
+
+    NS_LOG_INFO("RecvSetupGo: broadcast SETUP_GM from " << GetLocalAddress()
+                << " goListSize=" << m_clusterState.goList.size());
+}
+
+void
+DpcrProtocol::RecvSetupGm(Ptr<Packet> p, Ipv4Address sender)
+{
+    // === Parse goList tu payload ===
+    // Format: [count:uint8_t] [addr:4B big-endian] x count
+    Ptr<Packet> pkt = p->Copy();
+    DpcrHeader  hdr;
+    pkt->RemoveHeader(hdr);   // bỏ DpcrHeader (đã parse bởi RecvPacket)
+
+    std::set<Ipv4Address> senderGoList;
+    if (pkt->GetSize() >= 1)
+    {
+        uint8_t  buf[1 + 255 * 4];
+        uint32_t len = std::min(pkt->GetSize(), static_cast<uint32_t>(sizeof(buf)));
+        pkt->CopyData(buf, len);
+        uint8_t  count  = buf[0];
+        uint32_t needed = 1 + count * 4u;
+        if (len >= needed)
+        {
+            for (uint8_t i = 0; i < count; ++i)
+            {
+                uint32_t raw =
+                    (static_cast<uint32_t>(buf[1 + i*4    ]) << 24) |
+                    (static_cast<uint32_t>(buf[1 + i*4 + 1]) << 16) |
+                    (static_cast<uint32_t>(buf[1 + i*4 + 2]) <<  8) |
+                     static_cast<uint32_t>(buf[1 + i*4 + 3]);
+                senderGoList.insert(Ipv4Address(raw));
+            }
+        }
+    }
+
+    // Luu GO_List(sender) vao neighborGoList — dung trong ComputeNM va HandleOrphan
+    m_clusterState.neighborGoList[sender] = senderGoList;
+
+    // === Xu ly theo vai tro cua minh ===
+
+    if (m_clusterState.role == NodeRole::GO)
+    {
+        // GO nhan SETUP_GM → ghi sender vao gmMembers (NO list)
+        m_clusterState.gmMembers.insert(sender);
+        NS_LOG_INFO("RecvSetupGm (GO): added " << sender
+                    << " to gmMembers, goListSize=" << senderGoList.size());
+        return;
+    }
+
+    // Minh la GM (hoac ORPHAN chua xu ly xong) → kiem tra dieu kien NM:
+    // Neu goList(sender) co it nhat 1 GO ma minh chua biet → sender la NM cua minh
+    if (m_clusterState.role == NodeRole::ORPHAN)
+    {
+        // ORPHAN nhan duoc SETUP_GM tu sender → sender co the cuu minh
+        // Kiem tra: neu sender biet GO nao do → thoat orphan, gia nhap NM
+        bool hasNewGo = false;
+        for (const Ipv4Address& go : senderGoList)
+        {
+            if (m_clusterState.goList.count(go) == 0)
+            {
+                hasNewGo = true;
+                break;
+            }
+        }
+        if (hasNewGo || !senderGoList.empty())
+        {
+            Simulator::Cancel(m_orphanBackoffEvent);
+            m_clusterState.role = NodeRole::GM;
+            NS_LOG_INFO("RecvSetupGm: ORPHAN -> GM via NM sender=" << sender);
+        }
+    }
+
+    // NM check: sender la GM lang gieng co GO ma minh chua biet
+    bool isNM = false;
+    if (!senderGoList.empty())
+    {
+        for (const Ipv4Address& go : senderGoList)
+        {
+            if (m_clusterState.goList.count(go) == 0)
+            {
+                isNM = true;
+                break;
+            }
+        }
+    }
+
+    if (isNM)
+    {
+        m_clusterState.nmSet.insert(sender);
+        NS_LOG_INFO("RecvSetupGm (GM): added " << sender
+                    << " to nmSet (new GO in goList), nmSet.size="
+                    << m_clusterState.nmSet.size());
+    }
+    else
+    {
+        NS_LOG_INFO("RecvSetupGm (GM): sender=" << sender
+                    << " goListSize=" << senderGoList.size()
+                    << " — not added to nmSet");
+    }
+}
+
+// 9.3c — EndPhase1: ket thuc phase 1 (t = T_phase1)
+// Luc nay SETUP_GO va SETUP_GM da lan truyen xong trong neighborhood.
+// goList, gmMembers, nmSet da duoc tich luy trong ClusterState.
+// Viec con lai: kiem tra orphan va khoi dong backoff neu can.
+void
+DpcrProtocol::EndPhase1()
+{
+    NS_LOG_INFO("EndPhase1: node=" << GetLocalAddress()
+                << " role=" << static_cast<int>(m_clusterState.role)
+                << " goList.size=" << m_clusterState.goList.size()
+                << " nmSet.size="  << m_clusterState.nmSet.size()
+                << " gmMembers.size=" << m_clusterState.gmMembers.size());
+
+    // Kiem tra orphan va khoi dong backoff neu can.
+    // Orphan backoff chay trong T_phase2 = 120ms.
+    // ComputeNM se chot isSilent sau khi phase 2 ket thuc.
+    HandleOrphan();
 }
 
 // 9.4
@@ -600,38 +642,19 @@ DpcrProtocol::ComputeNM()
         NS_LOG_INFO("ComputeNM: cycle 1 — skipping Hard Flush (initial setup)");
     }
 
-    // === Buoc 2: Tinh NM(v) dua tren neighborGoList da thu thap ===
-    // NM(v) = { u ∈ V_GM | u ∈ N(v) va GO_List(u) \ GO_List(v) != empty }
-    m_clusterState.nmSet.clear();
+    // nmSet da duoc cap nhat truc tiep trong RecvSetupGm khi nhan SETUP_GM
+    // broadcast tu cac GM lang gieng trong suot phase 1 (T_phase1=50ms).
+    // HandleOrphan da duoc goi trong EndPhase1() — tai day chi chot isSilent.
 
-    for (const Ipv4Address& u : m_clusterState.neighbors)
-    {
-        if (m_clusterState.goList.count(u) > 0)
-            continue;  // u la GO — khong phai GM
-
-        auto it = m_clusterState.neighborGoList.find(u);
-        if (it == m_clusterState.neighborGoList.end())
-            continue;  // chua co info goList cua u
-
-        const std::set<Ipv4Address>& uGoList = it->second;
-        for (const Ipv4Address& go : uGoList)
-        {
-            if (m_clusterState.goList.count(go) == 0)
-            {
-                m_clusterState.nmSet.insert(u);
-                break;
-            }
-        }
-    }
-
-    // A GM with no border neighbors is "silent"
     m_clusterState.isSilent =
         (m_clusterState.role == NodeRole::GM && m_clusterState.nmSet.empty());
 
-    NS_LOG_INFO("ComputeNM: nmSet.size=" << m_clusterState.nmSet.size()
+    NS_LOG_INFO("ComputeNM: role=" << static_cast<int>(m_clusterState.role)
+                << " goList.size=" << m_clusterState.goList.size()
+                << " nmSet.size="  << m_clusterState.nmSet.size()
+                << " gmMembers.size=" << m_clusterState.gmMembers.size()
                 << " isSilent=" << m_clusterState.isSilent);
-
-    HandleOrphan();
+    // HandleOrphan KHONG goi tai day — da goi trong EndPhase1()
 }
 
 // 9.5
@@ -642,23 +665,48 @@ DpcrProtocol::HandleOrphan()
     if (m_orphanHandled)
         return;
 
-    // Only a GM with no known GOs is an orphan
-    if (m_clusterState.role != NodeRole::GM || !m_clusterState.goList.empty())
+    // Chi GM moi co the la orphan
+    if (m_clusterState.role != NodeRole::GM)
         return;
 
-    m_orphanHandled          = true;
-    m_clusterState.role      = NodeRole::ORPHAN;
+    // Dieu kien orphan DUNG:
+    //   goList(v) = rong  (khong nghe thay GO nao)
+    //   VA tat ca neighborGoList cung rong
+    //   (khong co GM lang gieng nao biet GO nao ca → ca nhom bi co lap)
+    //
+    // Neu goList rong NHUNG co GM lang gieng biet GO → minh chi la GM o ria,
+    // nmSet co the khac rong, routing van qua duoc → KHONG phai orphan.
+    if (!m_clusterState.goList.empty())
+        return;   // biet it nhat 1 GO → khong phai orphan
+
+    bool anyNeighborKnowsGo = false;
+    for (const auto& kv : m_clusterState.neighborGoList)
+    {
+        if (!kv.second.empty())
+        {
+            anyNeighborKnowsGo = true;
+            break;
+        }
+    }
+
+    if (anyNeighborKnowsGo)
+        return;   // co lang gieng biet GO → khong phai orphan thuc su
+
+    // Orphan thuc su: ca vung nay khong co ket noi voi backbone GO nao
+    m_orphanHandled     = true;
+    m_clusterState.role = NodeRole::ORPHAN;
 
     // Backoff = U(0, CW_min + α × |N(v)|)
-    double maxBackoff = m_cwMin + m_alpha * static_cast<double>(m_clusterState.neighbors.size());
-    double delay      = m_rng->GetValue(0.0, maxBackoff);
+    double maxBackoff = m_cwMin + m_alpha *
+                        static_cast<double>(m_clusterState.neighbors.size());
+    double delay = m_rng->GetValue(0.0, maxBackoff);
 
-    // Cancel any stale orphan timer before scheduling a new one
     Simulator::Cancel(m_orphanBackoffEvent);
     m_orphanBackoffEvent = Simulator::Schedule(
         Seconds(delay), &DpcrProtocol::OrphanBackoffExpired, this);
 
-    NS_LOG_INFO("HandleOrphan: node is orphan, backoff=" << delay << "s");
+    NS_LOG_INFO("HandleOrphan: true orphan — no GO reachable in neighborhood"
+                << " backoff=" << delay << "s");
 }
 
 void
@@ -732,15 +780,52 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
         return;
     }
 
-    // 3. Kiểm tra quyền chuyển tiếp — Req 6.2: V_tx = V_GO ∪ {GM | NM(v)≠∅}
-    //    GM câm lặng (isSilent) và ORPHAN đều bị loại khỏi V_tx.
-    if (!IsForwardEligible())
+    // 3. Kiểm tra quyền chuyển tiếp theo method:
+    //    GO  forward khi: (gmMembers \ {sender}) ∪ (noList \ {sender}) ≠ ∅
+    //    GM  forward khi: (goList   \ {sender}) ∪ (nmSet  \ {sender}) ≠ ∅
+    //    ORPHAN: khong forward
     {
-        NS_LOG_INFO("RecvRreq: node not in V_tx (role="
-                    << static_cast<int>(m_clusterState.role)
-                    << " isSilent=" << m_clusterState.isSilent
-                    << "), dropping RREQ " << ext.rreqId);
-        return;
+        bool eligible = false;
+        switch (m_clusterState.role)
+        {
+        case NodeRole::GO:
+        {
+            // Con GM nao khac sender khong? Con GO hang xom nao khac sender khong?
+            for (const auto& gm : m_clusterState.gmMembers)
+                if (gm != sender) { eligible = true; break; }
+            if (!eligible)
+                for (const auto& no : m_clusterState.neighbors)
+                    if (no != sender && m_clusterState.goList.count(no) == 0)
+                    { eligible = true; break; }
+            // fallback: GO luon duoc forward neu co bat ky neighbor nao khac sender
+            if (!eligible)
+                for (const auto& nb : m_clusterState.neighbors)
+                    if (nb != sender) { eligible = true; break; }
+            break;
+        }
+        case NodeRole::GM:
+        {
+            // Con GO nao trong goList khac sender khong?
+            for (const auto& go : m_clusterState.goList)
+                if (go != sender) { eligible = true; break; }
+            // Con NM nao khac sender khong?
+            if (!eligible)
+                for (const auto& nm : m_clusterState.nmSet)
+                    if (nm != sender) { eligible = true; break; }
+            break;
+        }
+        default:
+            eligible = false;
+            break;
+        }
+
+        if (!eligible)
+        {
+            NS_LOG_INFO("RecvRreq: no eligible forward neighbor (role="
+                        << static_cast<int>(m_clusterState.role)
+                        << "), dropping RREQ " << ext.rreqId);
+            return;
+        }
     }
 
     // 4. Kiểm tra RREQ Cache — Shorter Path Overwrite (Req 6.3, 6.4, 6.5)
@@ -1306,10 +1391,9 @@ DpcrProtocol::IsForwardEligible() const
             // GO luôn trong V_tx
             return true;
         case NodeRole::GM:
-            // GM chi trong V_tx neu co border neighbor (NM!=empty)
-            // Voi mang di dong (sparse), cho phep moi GM co it nhat 1 hang xom
-            // duoc forward de tranh partition.
-            return true;   // DEBUG: full flooding
+            // GM trong V_tx khi va chi khi co NM != empty (la Gateway Bien gioi)
+            // GM cam lang (isSilent) khong forward RREQ — khong dem gia tri gi
+            return !m_clusterState.isSilent;
         case NodeRole::ORPHAN:
             // ORPHAN không được forward RREQ
             return false;

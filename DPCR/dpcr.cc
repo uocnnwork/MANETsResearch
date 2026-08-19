@@ -254,7 +254,7 @@ DpcrExample::InstallApplications()
     echoClient.SetAttribute("Interval",   TimeValue(Seconds(1.0)));
     echoClient.SetAttribute("PacketSize", UintegerValue(64));
     ApplicationContainer clientApps = echoClient.Install(m_nodes.Get(0));
-    clientApps.Start(Seconds(1.2));
+    clientApps.Start(Seconds(0.2));  // 30ms sau T_setup=170ms
     clientApps.Stop(Seconds(m_totalTime));
 
     // Metrics hooks tai tang application (dung MakeBoundCallback + free functions)

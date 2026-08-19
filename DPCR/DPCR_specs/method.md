@@ -1,4 +1,4 @@
-# Đề xuất Thuật toán Định tuyến Phân cụm Lai Đa tầng (Multi-tier Hybrid Clustering Routing Protocol)
+# Đề xuất Distributed Probabilistic Clustering Routing Protocol (DPCR)
 
 ## 1. Mô hình Hệ thống và Biểu diễn Toán học
 
@@ -16,7 +16,10 @@ $$P(v_i \in V_{GO}) = P_{GO}, \quad P(v_i \in V_{GM}) = 1 - P_{GO}$$
 
 Trong đó, $P_{GO} \in (0, 1)$ là tham số tĩnh được cấu hình trước tùy thuộc vào kịch bản vận hành và mật độ bầy đàn dự kiến (ví dụ: $P_{GO} = 0.3$). Việc sử dụng hằng số cấu hình tĩnh giúp giải phóng chu kỳ xử lý của vi điều khiển thay vì tính toán liên tục, đồng thời cho phép người triển khai linh hoạt tinh chỉnh thông số trước khi thực thi nhiệm vụ.
 
-Để giải quyết vấn đề các node ngẫu nhiên khởi tạo vai trò gặp trường hợp không tìm được hàng xóm nào khác vai trò kết nối với nó (không tính liên kết cùng vai trò), bị tách biệt với phần còn lại của mạng, thuật toán khởi tạo một bộ định thời tranh chấp thích nghi theo mật độ. Khi $Orphan(v_i) = 1$, node tính toán thời gian chờ ngẫu nhiên để tránh đụng độ gói tin:
+Để giải quyết vấn đề các node ngẫu nhiên khởi tạo vai trò gặp trường hợp không tìm được hàng xóm nào khác vai trò kết nối với nó, bị tách biệt hoàn toàn khỏi phần còn lại của mạng, thuật toán khởi tạo một bộ định thời tranh chấp thích nghi theo mật độ. Điều kiện Orphan được xác định như sau: node GM $v_i$ là Orphan khi **cả vùng lân cận của nó** không có kết nối với bất kỳ GO nào:
+$$Orphan(v_i) = 1 \iff GO\_List(v_i) = \emptyset \;\text{ và }\; \forall u \in N(v_i): GO\_List(u) = \emptyset$$
+
+Lưu ý: một GM có GO_List rỗng nhưng hàng xóm biết GO thì **không phải Orphan** — nó là GM biên giới với $NM \neq \emptyset$, vẫn tham gia định tuyến bình thường. Khi $Orphan(v_i) = 1$, node tính toán thời gian chờ ngẫu nhiên để tránh đụng độ gói tin:
 $$T_{backoff} \sim \mathcal{U}(0, CW_{max})$$
 
 Trong đó, Cửa sổ tranh chấp tối đa $CW_{max}$ là một hàm tuyến tính tỷ lệ thuận với mật độ láng giềng cục bộ:
@@ -54,12 +57,25 @@ $$E2E\_Delay = T_{setup} + T_{route} + T_{data} \le 100 \text{ ms}$$
 Thuật toán thiết lập mạng hoạt động theo các bước sau vào đầu mỗi chu kỳ $T_{cycle}$:
 
 * **Quản lý trạng thái bằng Bộ đệm bóng (Shadow Buffering):** Khi bắt đầu chu kỳ phân cụm mới, hệ thống không xóa ngay bảng định tuyến và danh sách hàng xóm cũ nhằm ngăn ngừa rủi ro rớt gói (Packet Drop). Thay vào đó, thuật toán thực hiện xóa mềm (Soft Reset) trên một bộ đệm phụ (Shadow Buffers) để chuẩn bị thu thập thông tin cấu trúc mới. Trong suốt cửa sổ thời gian thiết lập $T_{setup}$, hệ thống vẫn định tuyến các gói dữ liệu và bản tin tìm đường dựa trên cấu trúc mạng của chu kỳ trước (cơ chế Make-Before-Break).
+
 * **Khởi tạo ngẫu nhiên:** Theo xác suất thiết lập ở phương trình (2).
-* **Quảng bá Cụm trưởng (GO Broadcast):** GO phát gói tin `SETUP_GO`. Nếu GO lân cận nghe được, nó ghi nhận thông tin GO đó vào bộ đệm bóng tương ứng của mảng **NO** (Neighbor Owner) mà không can thiệp vào mảng chính.
-* **Phản hồi gia nhập (GM Broadcast):** GM thiết lập danh sách Sếp trong bộ đệm bóng **GO_List** và phát quảng bá gói `SETUP_GM`.
-* **Chuyển giao và Xóa sạch (Swap & Hard Flush):** Khi cửa sổ $T_{setup}$ kết thúc, các node GM sử dụng phương trình (6) trên tập dữ liệu của bộ đệm bóng để lọc Gateway Biên giới (**NM**). Sau đó, thuật toán thực hiện hoán đổi (Swap), ghi đè toàn bộ dữ liệu từ bộ đệm bóng sang bộ đệm chính. Chỉ tại thời điểm chuyển giao này, Bảng định tuyến $RT$ cũ mới chính thức bị xóa bỏ toàn hoàn (Hard Flush) để ép các luồng dữ liệu tiếp theo phải tìm đường trên một cấu trúc Backbone mới nhất:
+
+* **Quảng bá Cụm trưởng (GO Broadcast):** GO phát gói tin `SETUP_GO`. Các node lân cận nghe được ghi nhận GO đó vào bộ đệm bóng:
+    * Nếu node nhận là **GO** khác: ghi sender vào danh sách **NO** (Neighbor Owner).
+    * Nếu node nhận là **GM**: ghi sender vào bộ đệm bóng **GO_List** của mình.
+
+* **Phản hồi gia nhập (GM Broadcast):** GM đóng gói danh sách **GO_List** hiện tại của mình (bộ đệm bóng) vào payload và **phát quảng bá** gói `SETUP_GM` cho tất cả hàng xóm. Mọi node lân cận nghe được đều xử lý như sau:
+    * Nếu node nhận là **GO**: ghi sender vào danh sách **GM_List** (thành viên trực thuộc).
+    * Nếu node nhận là **GM**: kiểm tra điều kiện Gateway Biên giới — nếu `GO_List(sender) \ GO_List(mình) ≠ ∅` thì đưa sender vào bộ đệm bóng **NM** (Neighbor Member). Điều này có nghĩa là sender kết nối sang ít nhất một cụm khác, đóng vai trò cầu nối liên cụm.
+
+    Lưu ý: GM với **GO_List rỗng** vẫn phát `SETUP_GM` (payload mang danh sách rỗng). Hàng xóm nhận được sẽ không đưa GM đó vào NM của mình, nhưng GM đó vẫn có thể nhận được thông tin cụm từ hàng xóm khác.
+
+* **Xác định Orphan:** Sau khi kết thúc $T_{setup}$, một node GM bị coi là **Orphan thực sự** khi và chỉ khi:
+    $$Orphan(v) = 1 \iff GO\_List(v) = \emptyset \;\text{ và }\; \forall u \in N(v): GO\_List(u) = \emptyset$$
+    Tức là không có node nào trong vùng lân cận biết về bất kỳ GO nào — cả nhóm bị cô lập hoàn toàn khỏi backbone. Node GM chỉ có GO_List rỗng nhưng hàng xóm biết GO thì **không phải orphan** — nó là GM biên giới hợp lệ với NM ≠ ∅, vẫn tham gia định tuyến bình thường. Khi $Orphan(v) = 1$, node kích hoạt bộ định thời tranh chấp thích nghi (phương trình 3). Nếu trong thời gian đếm ngược nhận được `SETUP_GO` hoặc `SETUP_GM` từ node biết GO mới, bộ đếm bị hủy.
+
+* **Chuyển giao và Xóa sạch (Swap & Hard Flush):** Khi cửa sổ $T_{setup}$ kết thúc, thuật toán thực hiện hoán đổi (Swap), ghi đè toàn bộ dữ liệu từ bộ đệm bóng sang bộ đệm chính. Chỉ tại thời điểm chuyển giao này, Bảng định tuyến $RT$ cũ mới chính thức bị xóa bỏ hoàn toàn (Hard Flush) để ép các luồng dữ liệu tiếp theo phải tìm đường trên một cấu trúc Backbone mới nhất:
     $$RT_u(t) = \emptyset \quad \text{tại } t = k \cdot T_{cycle} + T_{setup} \quad (k \in \mathbb{N})$$
-* **Xử lý mồ côi thích nghi (Adaptive CSMA/CA Backoff):** Đánh giá theo phương trình (3). Nếu kết quả là $1$, node kích hoạt Timer tranh chấp để lật Mode thích nghi.
 
 ### 2.2. Thuật toán Tìm đường (Route Discovery)
 * Node $S$ phát RREQ cho tất cả phần tử trong cấu trúc cụm hiện tại của nó.

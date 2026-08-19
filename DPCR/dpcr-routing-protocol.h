@@ -200,8 +200,8 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     void SendSetupGo();
     void RecvSetupGo(Ptr<Packet> p, Ipv4Address sender);
     void RecvSetupGm(Ptr<Packet> p, Ipv4Address sender);
-    void BroadcastGoList();   ///< Buoc trung gian: GM broadcast goList cho neighbors
-    void ComputeNM();
+    void EndPhase1();   ///< t=T_phase1: swap shadow→main, goi HandleOrphan
+    void ComputeNM();   ///< t=T_phase1+T_phase2: Hard Flush + chot isSilent
     void HandleOrphan();
     void OrphanBackoffExpired();
 
@@ -241,7 +241,9 @@ class DpcrProtocol : public Ipv4RoutingProtocol
 
     // Cấu hình (NS3 attribute system)
     double   m_pGO{0.3};
-    Time     m_tSetup{Seconds(1.0)};
+    Time     m_tSetup{MilliSeconds(170)};  ///< Tong T_phase1+T_phase2 (dung boi DoHardFlush)
+    Time     m_tPhase1{MilliSeconds(50)};  ///< Phase 1: GO/GM broadcast lan truyen xong
+    Time     m_tPhase2{MilliSeconds(120)}; ///< Phase 2: orphan backoff toi da
     Time     m_tCycle{Seconds(30.0)};
     uint32_t m_kMax{3};
     uint32_t m_rreqCacheSize{64};
