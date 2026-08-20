@@ -197,7 +197,8 @@ def addr_to_idx(addr):
 
 def empty_node():
     return {"role": "unknown", "active": True,
-            "isSilent": False, "routes": {}, "goList": set()}
+            "isSilent": False, "routes": {}, "goList": set(),
+            "gmMembers": set(), "nmSet": set()}
 
 cur         = {i: empty_node() for i in range(N)}
 snapshots   = []
@@ -206,11 +207,13 @@ flush_times = []
 last_snap_t = -1.0
 
 def dcopy(s):
-    return {i: {"role":     s[i]["role"],
-                "active":   s[i]["active"],
-                "isSilent": s[i]["isSilent"],
-                "routes":   dict(s[i]["routes"]),
-                "goList":   set(s[i]["goList"])} for i in range(N)}
+    return {i: {"role":      s[i]["role"],
+                "active":    s[i]["active"],
+                "isSilent":  s[i]["isSilent"],
+                "routes":    dict(s[i]["routes"]),
+                "goList":    set(s[i]["goList"]),
+                "gmMembers": set(s[i]["gmMembers"]),
+                "nmSet":     set(s[i]["nmSet"])} for i in range(N)}
 
 for (t, nd, msg) in raw_events:
     if nd < 0 or nd >= N:
@@ -243,6 +246,16 @@ for (t, nd, msg) in raw_events:
         m2 = re.search(r"from ([\d.]+)", msg)
         if m2:
             cur[nd]["goList"].add(m2.group(1))
+    elif "RecvSetupGm (GO)" in msg:
+        # GO nhan SETUP_GM -> them sender vao gmMembers
+        m2 = re.search(r"added ([\d.]+) to gmMembers", msg)
+        if m2:
+            cur[nd]["gmMembers"].add(m2.group(1))
+    elif "RecvSetupGm (GM)" in msg and "added" in msg:
+        # GM nhan SETUP_GM tu NM -> them sender vao nmSet
+        m2 = re.search(r"added ([\d.]+) to nmSet", msg)
+        if m2:
+            cur[nd]["nmSet"].add(m2.group(1))
     elif "route to" in msg and " via " in msg and "RouteOutput" not in msg:
         m2 = re.search(r"route to ([\d.]+) via ([\d.]+)", msg)
         if m2:
@@ -251,6 +264,8 @@ for (t, nd, msg) in raw_events:
                 cur[nd]["routes"][d] = h
     elif "Hard Flush executed" in msg:
         cur[nd]["routes"] = {}; cur[nd]["role"] = "GM"
+        cur[nd]["gmMembers"] = set(); cur[nd]["nmSet"] = set()
+        cur[nd]["goList"] = set()
         flush_times.append(t)
     elif "moved out of coverage" in msg:
         m2 = re.search(r"node-(\d+)", msg)
@@ -344,7 +359,8 @@ LEGEND_H = [
     Line2D([0],[0], color=PTYPE_COLOR["RREP"], lw=2,         label="RREP"),
     Line2D([0],[0], color=PTYPE_COLOR["DATA"], lw=2,         label="DATA"),
     Line2D([0],[0], color=PTYPE_COLOR["RERR"], lw=2, ls="--",label="RERR"),
-    Line2D([0],[0], color=ROUTE_C,             lw=1.2, alpha=0.5, label="Route link"),
+    Line2D([0],[0], color="#2ecc71",           lw=1.2, alpha=0.6, label="Cluster link (GO↔GM)"),
+    Line2D([0],[0], color="#f0a500",           lw=1.0, alpha=0.6, ls="--", label="NM border link"),
     Line2D([0],[0], color=TRAIL_C,             lw=1.0, alpha=0.4, label="Movement trail"),
     Line2D([0],[0], color="#f85149",           lw=1.5, label="Hard Flush"),
 ]
@@ -470,21 +486,52 @@ def draw_main(fi):
                 ax_main.add_patch(plt.Circle((x, y), RADIO_R,
                     color="#ffffff", alpha=0.07, fill=False, lw=0.4, zorder=0))
 
-    # 3) Route links (giua vi tri hien tai cua cac node)
-    drawn = set()
+    # 2) Cluster topology links:
+    #    - GO <-> GM cung cum: GO co GM trong gmMembers
+    #    - GO <-> NO: GO co GO khac trong goList (NO list)
+    #    - GM <-> NM: GM co GM khac trong nmSet
+    drawn_links = set()
     for i in range(N):
         if not snap[i]["active"]: continue
         xi, yi = cur_pos[i]
         if xi >= 5000: continue
-        for dst, nh in snap[i]["routes"].items():
-            if not (0 <= nh < N): continue
-            key = (min(i, nh), max(i, nh))
-            if key in drawn: continue
-            xn, yn = cur_pos[nh]
-            if xn < 5000:
-                ax_main.plot([xi, xn], [yi, yn], "-",
-                             color=ROUTE_C, alpha=0.4, lw=0.9, zorder=2)
-            drawn.add(key)
+
+        # GO -> cac GM trong gmMembers (lien ket quan ly cụm)
+        if snap[i]["role"] == "GO":
+            for gm_addr in snap[i]["gmMembers"]:
+                gm_idx = addr_to_idx(gm_addr)
+                if 0 <= gm_idx < N and snap[gm_idx]["active"]:
+                    key = (min(i, gm_idx), max(i, gm_idx), "cluster")
+                    if key not in drawn_links:
+                        xg, yg = cur_pos[gm_idx]
+                        if xg < 5000:
+                            ax_main.plot([xi, xg], [yi, yg], "-",
+                                         color="#2ecc71", alpha=0.35, lw=1.2, zorder=2)
+                        drawn_links.add(key)
+
+        # GM -> GO trong goList (lien ket nguoc)
+        for go_addr in snap[i]["goList"]:
+            go_idx = addr_to_idx(go_addr)
+            if 0 <= go_idx < N and snap[go_idx]["active"]:
+                key = (min(i, go_idx), max(i, go_idx), "cluster")
+                if key not in drawn_links:
+                    xg, yg = cur_pos[go_idx]
+                    if xg < 5000:
+                        ax_main.plot([xi, xg], [yi, yg], "-",
+                                     color="#2ecc71", alpha=0.35, lw=1.2, zorder=2)
+                    drawn_links.add(key)
+
+        # GM -> NM (lien ket bien gioi lien cum)
+        for nm_addr in snap[i]["nmSet"]:
+            nm_idx = addr_to_idx(nm_addr)
+            if 0 <= nm_idx < N and snap[nm_idx]["active"]:
+                key = (min(i, nm_idx), max(i, nm_idx), "nm")
+                if key not in drawn_links:
+                    xn, yn = cur_pos[nm_idx]
+                    if xn < 5000:
+                        ax_main.plot([xi, xn], [yi, yn], "--",
+                                     color="#f0a500", alpha=0.4, lw=1.0, zorder=2)
+                    drawn_links.add(key)
 
     # 4) Packet arrows (giua vi tri thuc cua node)
     for (pt, src, dst, ptype, lbl) in pkts:
@@ -646,23 +693,22 @@ def draw_info(fi):
                  color=pdr_color, fontsize=8.5, va="top", fontweight="bold")
     ax_info.axhline(0.895, color="#30363d", lw=0.7, xmin=0.02, xmax=0.98)
 
-    ax_info.text(0.05, 0.875, "Recent Events (last 5s)",
+    ax_info.text(0.05, 0.875, "Events (newest first)",
                  color="#8b949e", fontsize=7.0, va="top", fontweight="bold")
     ax_info.axhline(0.845, color="#30363d", lw=0.7, xmin=0.02, xmax=0.98)
-    y_pos  = 0.815
-    recent = sorted(pkts, key=lambda x: x[0], reverse=True)
-    for (pt, src, dst, tp, lb) in recent[:22]:
+    # Toan bo events tu dau den t, moi nhat len tren, cu xuong duoi
+    all_past = [(pt, s, d, tp, lb) for (pt, s, d, tp, lb) in pkt_events if pt <= t]
+    all_past.sort(key=lambda x: x[0], reverse=True)
+    y_pos = 0.815
+    for (pt, src, dst, tp, lb) in all_past[:22]:
         color = PTYPE_COLOR.get(tp, "#8b949e")
-        alpha = max(0.3, 1.0 - (t - pt) / 5.0)
-        txt   = f"+{pt:6.3f}s  n{src}→n{dst}  {tp}"
+        txt   = f"+{pt:6.1f}s  n{src}→n{dst}  {tp}"
         if lb: txt += f"  {lb}"
         ax_info.text(0.04, y_pos, txt,
-                     color=color, fontsize=5.8, va="top", alpha=alpha,
+                     color=color, fontsize=5.8, va="top",
                      fontfamily="monospace")
         y_pos -= 0.038
         if y_pos < 0.12: break
-
-    # Vi tri hien tai cua tung node
     ax_info.axhline(0.1, color="#30363d", lw=0.7, xmin=0.02, xmax=0.98)
     ax_info.text(0.05, 0.095, "Node positions:",
                  color="#8b949e", fontsize=6, va="top", fontweight="bold")
