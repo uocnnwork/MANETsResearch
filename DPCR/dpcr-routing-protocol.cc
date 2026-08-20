@@ -782,7 +782,8 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
 
     // 3. Kiểm tra quyền chuyển tiếp theo method:
     //    GO  forward khi: (gmMembers \ {sender}) ∪ (noList \ {sender}) ≠ ∅
-    //    GM  forward khi: (goList   \ {sender}) ∪ (nmSet  \ {sender}) ≠ ∅
+    //      noList = GO lang gieng = neighbors ∩ (GO khac minh)
+    //    GM  forward khi: (goList \ {sender}) ∪ (nmSet \ {sender}) ≠ ∅
     //    ORPHAN: khong forward
     {
         bool eligible = false;
@@ -790,25 +791,23 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
         {
         case NodeRole::GO:
         {
-            // Con GM nao khac sender khong? Con GO hang xom nao khac sender khong?
+            // Kiem tra gmMembers \ {sender}
             for (const auto& gm : m_clusterState.gmMembers)
                 if (gm != sender) { eligible = true; break; }
+            // Kiem tra noList \ {sender}
+            // noList = cac GO lang gieng (nodes trong neighbors ma la GO — da gui SETUP_GO)
+            // Trong ClusterState cua GO, goList luu cac GO khac ma GO nay nghe duoc
             if (!eligible)
-                for (const auto& no : m_clusterState.neighbors)
-                    if (no != sender && m_clusterState.goList.count(no) == 0)
-                    { eligible = true; break; }
-            // fallback: GO luon duoc forward neu co bat ky neighbor nao khac sender
-            if (!eligible)
-                for (const auto& nb : m_clusterState.neighbors)
-                    if (nb != sender) { eligible = true; break; }
+                for (const auto& no : m_clusterState.goList)
+                    if (no != sender) { eligible = true; break; }
             break;
         }
         case NodeRole::GM:
         {
-            // Con GO nao trong goList khac sender khong?
+            // Kiem tra goList \ {sender}
             for (const auto& go : m_clusterState.goList)
                 if (go != sender) { eligible = true; break; }
-            // Con NM nao khac sender khong?
+            // Kiem tra nmSet \ {sender}
             if (!eligible)
                 for (const auto& nm : m_clusterState.nmSet)
                     if (nm != sender) { eligible = true; break; }
@@ -1357,8 +1356,15 @@ DpcrProtocol::DoHardFlush()
     m_rreqCache.Clear();
     m_pendingRreq.clear();
 
-    // Danh dau pending packets cho chu ky moi
+    // Danh dau pending packets cho chu ky moi va tang cycleRetryCount.
+    // Entry nao da thu >= 3 chu ky ma van khong co route → xoa (coi node mat mang).
     m_pendingQueue.MarkWaitingNewCycle();
+    size_t pruned = m_pendingQueue.PruneExpiredEntries(3);
+    if (pruned > 0)
+    {
+        NS_LOG_INFO("DoHardFlush: pruned " << pruned
+                    << " pending entries after max cycle retries");
+    }
 
     // Advance cycle counter (metrics ghi nhan sau khi flush that su trong ComputeNM)
     ++m_hardFlushCycle;

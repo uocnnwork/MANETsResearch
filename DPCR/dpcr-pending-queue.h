@@ -23,6 +23,7 @@ struct PendingQueueEntry
     Ptr<Packet>  payload;                ///< Dữ liệu đang chờ tuyến
     Time         timestamp;              ///< Thời điểm enqueue (dùng cho LRU eviction)
     bool         waitingNewCycle{false}; ///< Được đánh dấu khi Hard Flush
+    uint32_t     cycleRetryCount{0};     ///< So chu ky da thu gui lai ma van khong co route
 
     PendingQueueEntry() = default;
     PendingQueueEntry(Ipv4Address dest, Ptr<Packet> pkt, Time ts)
@@ -60,6 +61,9 @@ class DpcrPendingQueue
 
     /// Đánh dấu tất cả entry là "chờ chu kỳ mới" (không xóa ngay khi Hard Flush).
     void MarkWaitingNewCycle();
+    /// Tang cycleRetryCount cho tat ca entry dang waitingNewCycle.
+    /// Xoa entry co cycleRetryCount >= maxRetry. Tra ve so entry bi xoa.
+    size_t PruneExpiredEntries(uint32_t maxRetry = 3);
 
   private:
     size_t m_maxSize;

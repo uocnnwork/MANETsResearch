@@ -30,11 +30,13 @@ DpcrPendingQueue::Enqueue(const PendingQueueEntry& entry)
     auto idxIt = m_index.find(key);
     if (idxIt != m_index.end())
     {
-        // ID-based Overwrite: ghi đè entry cũ bằng entry mới
+        // ID-based Overwrite: ghi đè payload và timestamp, giữ nguyên cycleRetryCount
+        // (counter phai tich luy qua cac chu ky, khong reset khi co goi moi cung dest)
         NS_LOG_DEBUG("DpcrPendingQueue: overwriting entry for dest " << entry.destId);
-        idxIt->second->payload          = entry.payload;
-        idxIt->second->timestamp        = entry.timestamp;
-        idxIt->second->waitingNewCycle  = entry.waitingNewCycle;
+        idxIt->second->payload         = entry.payload;
+        idxIt->second->timestamp       = entry.timestamp;
+        idxIt->second->waitingNewCycle = entry.waitingNewCycle;
+        // cycleRetryCount KHONG reset — van tiep tuc dem chu ky
         return;
     }
 
@@ -93,6 +95,30 @@ DpcrPendingQueue::MarkWaitingNewCycle()
     {
         entry.waitingNewCycle = true;
     }
+}
+
+size_t
+DpcrPendingQueue::PruneExpiredEntries(uint32_t maxRetry)
+{
+    size_t removed = 0;
+    auto it = m_queue.begin();
+    while (it != m_queue.end())
+    {
+        if (it->waitingNewCycle)
+        {
+            it->cycleRetryCount++;
+            if (it->cycleRetryCount >= maxRetry)
+            {
+                // Da thu gui lai du so chu ky ma van khong co route → xoa
+                m_index.erase(AddrKey(it->destId));
+                it = m_queue.erase(it);
+                ++removed;
+                continue;
+            }
+        }
+        ++it;
+    }
+    return removed;
 }
 
 } // namespace dpcr
