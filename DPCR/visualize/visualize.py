@@ -4,26 +4,34 @@ DPCR Interactive Network Visualizer (with node movement)
 Cach dung:
   cd /home/nguyenngocuoc/ns3-workspace/ns-allinone-3.41/ns-3.41
 
-  # Buoc 1: tao log voi mobility waypoint
+  # Buoc 1: chay simulation va luu log
   NS_LOG="DpcrProtocol=info|prefix_time|prefix_node" \\
-    ./ns3 run "scratch/DPCR/dpcr --size=10 --time=60 --mobility=waypoint" \\
+    ./ns3 run "scratch/DPCR/dpcr --time=120" \\
     2> dpcr-trace.log
 
-  # Buoc 2: mo visualizer
-  python3 scratch/DPCR/visualize/visualize.py dpcr-trace.log --size 10
+  # Buoc 2: mo visualizer (chay tu thu muc scratch/)
+  python3 DPCR/visualize/visualize.py ../dpcr-trace.log \\
+    --size 10 --areaX 7 --areaY 12 --radio 4 \\
+    --src 0 --dst 9 --step 0.5 --speed 3
 
-  # Hoac voi constant mobility (node khong di chuyen, chi 1 node bi teleport):
-  NS_LOG="DpcrProtocol=info|prefix_time|prefix_node" \\
-    ./ns3 run "scratch/DPCR/dpcr --size=10 --time=60" 2> dpcr-trace.log
-  python3 scratch/DPCR/visualize/visualize.py dpcr-trace.log --size 10 --spacing 25
+Tham so chinh:
+  --size    So node (phai khop voi sim)
+  --areaX   Chieu ngang khu vuc (m)
+  --areaY   Chieu doc khu vuc (m)
+  --radio   Ban kinh phu song (m)
+  --src     Index SRC node (mac dinh: 0)
+  --dst     Index DST node (mac dinh: size-1)
+  --step    Time step moi frame (s), nen = 0.5
+  --speed   Toc do phat ban dau (frame/s)
+  --trail   So frame hien thi duong di
 
 Dieu khien:
-  Space / nut Play/Pause  -- dung / tiep tuc
-  Slider timeline         -- keo toi bat ky thoi diem
-  ◀◀ / ▶▶                 -- lui / tien 1 frame
-  |◀ / ▶|                 -- ve dau / cuoi
-  Slider Speed            -- thay doi toc do phat (0.1x - 20x)
-  Dong cua so             -- thoat
+  Space / Play/Pause  -- dung / tiep tuc
+  Slider trai         -- keo toi bat ky thoi diem
+  ◀◀ / ▶▶             -- lui / tien 1 frame
+  |◀ / ▶|             -- ve dau / cuoi
+  Slider Speed        -- thay doi toc do (0.1x - 20x)
+  Dong cua so         -- thoat
 """
 
 import re
@@ -57,10 +65,22 @@ parser.add_argument("--radio",   type=float, default=0.0,
                     help="Ban kinh radio range (m), 0=tu tinh")
 parser.add_argument("--trail",   type=int,   default=8,
                     help="So frame hien thi duong di (trail)")
+parser.add_argument("--areaX",   type=float, default=0.0,
+                    help="Chieu ngang khu vuc (m), 0=tu tinh tu POS log")
+parser.add_argument("--areaY",   type=float, default=0.0,
+                    help="Chieu doc khu vuc (m), 0=tu tinh tu POS log")
+parser.add_argument("--src",     type=int,   default=0,
+                    help="Index cua SRC node (mac dinh: 0)")
+parser.add_argument("--dst",     type=int,   default=-1,
+                    help="Index cua DST node (mac dinh: size-1)")
 args = parser.parse_args()
 
 N        = args.size
 spacing  = args.spacing
+
+# SRC va DST node index
+SRC_IDX = args.src
+DST_IDX = args.dst if args.dst >= 0 else (N - 1)
 
 # ---------------------------------------------------------------------------
 # Parse log
@@ -141,16 +161,22 @@ def get_pos(node_idx, t):
 # Compute bounding box tu POS log (hoac grid)
 # ---------------------------------------------------------------------------
 if HAS_POS:
-    all_x = [x for pts in pos_log.values() for (_, x, _) in pts]
-    all_y = [y for pts in pos_log.values() for (_, _, y) in pts]
-    # Loc bo cac gia tri out-of-range (node bi teleport ra 10000,10000)
-    BOUND = 2000.0
-    all_x = [x for x in all_x if x < BOUND]
-    all_y = [y for y in all_y if y < BOUND]
-    PAD   = 50.0
-    XLIM  = (min(all_x) - PAD, max(all_x) + PAD) if all_x else (0, 500)
-    YLIM  = (min(all_y) - PAD, max(all_y) + PAD) if all_y else (0, 500)
-    RADIO_R = args.radio if args.radio > 0 else 120.0
+    if args.areaX > 0 and args.areaY > 0:
+        # Dung kich thuoc khu vuc co dinh neu truyen vao
+        PAD   = args.radio if args.radio > 0 else 1.0
+        XLIM  = (0 - PAD, args.areaX + PAD)
+        YLIM  = (0 - PAD, args.areaY + PAD)
+    else:
+        # Tu tinh tu POS log (loc bo gia tri teleport > 2000m)
+        all_x = [x for pts in pos_log.values() for (_, x, _) in pts]
+        all_y = [y for pts in pos_log.values() for (_, _, y) in pts]
+        BOUND = 2000.0
+        all_x = [x for x in all_x if x < BOUND]
+        all_y = [y for y in all_y if y < BOUND]
+        PAD   = 1.0
+        XLIM  = (min(all_x) - PAD, max(all_x) + PAD) if all_x else (0, 20)
+        YLIM  = (min(all_y) - PAD, max(all_y) + PAD) if all_y else (0, 20)
+    RADIO_R = args.radio if args.radio > 0 else 4.0
 else:
     cols  = math.ceil(math.sqrt(N))
     PAD   = spacing * 1.2
@@ -204,6 +230,9 @@ for (t, nd, msg) in raw_events:
         cur[nd]["goList"]   = set()
     elif "OrphanBackoffExpired" in msg:
         cur[nd]["role"] = "GO"
+    elif "ORPHAN -> GM" in msg:
+        cur[nd]["role"] = "GM"
+        cur[nd]["isSilent"] = False
     elif "HandleOrphan" in msg and "orphan" in msg.lower():
         cur[nd]["role"] = "ORPHAN"
     elif "ComputeNM" in msg:
@@ -265,6 +294,18 @@ frame_times = list(np.arange(0.0, T_MAX + args.step, args.step))
 N_FRAMES    = len(frame_times)
 print(f"Snapshots={len(snapshots)}  PktEvents={len(pkt_events)}  "
       f"Frames={N_FRAMES}  HasPOS={HAS_POS}")
+
+# PDR timeline: dem DATA sent va DATA received theo thoi gian
+# data_sent_times: list cac thoi diem gui
+# data_recv_times: list cac thoi diem nhan
+data_sent_times = [pt for (pt, s, d, tp, _) in pkt_events
+                   if tp == "DATA" and s == SRC_IDX and d == DST_IDX]
+data_recv_times = [pt for (pt, s, d, tp, _) in pkt_events
+                   if tp == "RREP" and d == SRC_IDX and s == DST_IDX]
+# fallback: neu khong co DATA/RREP dung tat ca RREQ+RREP tu src/dst
+if not data_sent_times:
+    data_sent_times = [pt for (pt, s, d, tp, _) in pkt_events
+                       if tp == "RREQ" and s == SRC_IDX and d == DST_IDX]
 
 def get_snap_at(t):
     snap = snapshots[0][1]
@@ -540,8 +581,8 @@ def draw_main(fi):
                      color="white", zorder=5, linespacing=1.3)
 
     # 6) SRC / DST highlight
-    sx, sy = cur_pos[0]
-    dx, dy = cur_pos[N - 1]
+    sx, sy = cur_pos[SRC_IDX]
+    dx, dy = cur_pos[DST_IDX]
     if sx < 5000:
         ax_main.plot(sx, sy, "s", ms=22, color="none",
                      markeredgecolor="#f0a500", markeredgewidth=2.5, zorder=6)
@@ -593,12 +634,23 @@ def draw_info(fi):
     ax_info.set_xlim(0, 1); ax_info.set_ylim(0, 1)
     ax_info.axis("off")
 
-    ax_info.text(0.05, 0.98, "Recent Events (last 5s)",
+    # PDR block
+    n_sent = sum(1 for pt in data_sent_times if pt <= t)
+    n_recv = sum(1 for pt in data_recv_times if pt <= t)
+    pdr    = (n_recv / n_sent * 100) if n_sent > 0 else 0.0
+    pdr_color = "#3fb950" if pdr >= 50 else ("#f0a500" if pdr >= 25 else "#f85149")
+    ax_info.text(0.05, 0.98, f"PDR  n{SRC_IDX} → n{DST_IDX}",
                  color="#8b949e", fontsize=7.5, va="top", fontweight="bold")
-    ax_info.axhline(0.945, color="#30363d", lw=0.7, xmin=0.02, xmax=0.98)
+    ax_info.text(0.05, 0.94,
+                 f"Sent={n_sent}  Recv={n_recv}  PDR={pdr:.0f}%",
+                 color=pdr_color, fontsize=8.5, va="top", fontweight="bold")
+    ax_info.axhline(0.895, color="#30363d", lw=0.7, xmin=0.02, xmax=0.98)
 
+    ax_info.text(0.05, 0.875, "Recent Events (last 5s)",
+                 color="#8b949e", fontsize=7.0, va="top", fontweight="bold")
+    ax_info.axhline(0.845, color="#30363d", lw=0.7, xmin=0.02, xmax=0.98)
+    y_pos  = 0.815
     recent = sorted(pkts, key=lambda x: x[0], reverse=True)
-    y_pos  = 0.91
     for (pt, src, dst, tp, lb) in recent[:22]:
         color = PTYPE_COLOR.get(tp, "#8b949e")
         alpha = max(0.3, 1.0 - (t - pt) / 5.0)
@@ -621,7 +673,7 @@ def draw_info(fi):
             role  = snap[i]["role"]
             color = ROLE_COLOR.get(role, ROLE_COLOR["unknown"])
             ax_info.text(0.05, yp2,
-                         f"n{i} ({x:.0f},{y:.0f}m)  {role}",
+                         f"n{i} ({x:.1f},{y:.1f}m)  {role}",
                          color=color, fontsize=5.5, va="top",
                          fontfamily="monospace")
             yp2 -= 0.03

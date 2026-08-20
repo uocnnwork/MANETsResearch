@@ -233,62 +233,45 @@ DpcrExample::InstallInternetStack()
 void
 DpcrExample::InstallApplications()
 {
-    // Moi node gui 1 goi/s den 1 dest ngau nhien (tru ban than).
-    // Moi node dong thoi la server nhan goi tu cac node khac.
-    // Su dung UdpEchoServer + UdpEchoClient:
-    //   - moi node i cai UdpEchoServer tren port 9
-    //   - moi node i cai UdpEchoClient gui den node j (j chon ngau nhien moi lan)
-    // Vi UdpEchoClient co dest co dinh, ta dung OnOffApplication de linh hoat hon.
+    // 1 src co dinh (node-0) gui den 1 dst co dinh (node cuoi), 1 goi moi 5s.
+    // Tat ca node deu cai server de nhan goi.
 
-    const uint16_t port       = 9;
-    const double   startTime  = 0.2;   // sau T_setup = 170ms
-    const uint32_t pktSize    = 64;    // bytes
-    const double   interval   = 1.0;   // 1 goi/s
+    const uint16_t port      = 9;
+    const double   startTime = 0.5;   // sau T_setup = 170ms
+    const uint32_t pktSize   = 64;    // bytes
+    const double   interval  = 5.0;   // 5s / goi
 
-    // ── Cai UdpEchoServer tren tat ca node ──────────────────────────────────
+    // ── UdpEchoServer tren tat ca node ──────────────────────────────────────
     UdpEchoServerHelper echoServer(port);
     ApplicationContainer allServers = echoServer.Install(m_nodes);
     allServers.Start(Seconds(0.0));
     allServers.Stop(Seconds(m_totalTime));
 
-    // ── Moi node gui den 1 dest co dinh ngau nhien (chon luc configure) ─────
-    // Chon dest ngau nhien: node i -> node j, j != i
-    Ptr<UniformRandomVariable> rng = CreateObject<UniformRandomVariable>();
-    rng->SetAttribute("Min", DoubleValue(0));
-    rng->SetAttribute("Max", DoubleValue(m_size - 1));
+    // ── UdpEchoClient: node-0 -> node cuoi ──────────────────────────────────
+    uint32_t    srcIdx  = 0;
+    uint32_t    dstIdx  = m_size - 1;
+    Ipv4Address dstAddr = m_interfaces.GetAddress(dstIdx);
 
-    for (uint32_t i = 0; i < m_size; ++i)
+    UdpEchoClientHelper echoClient(dstAddr, port);
+    echoClient.SetAttribute("MaxPackets", UintegerValue(1000000));
+    echoClient.SetAttribute("Interval",   TimeValue(Seconds(interval)));
+    echoClient.SetAttribute("PacketSize", UintegerValue(pktSize));
+
+    ApplicationContainer clientApp = echoClient.Install(m_nodes.Get(srcIdx));
+    clientApp.Start(Seconds(startTime));
+    clientApp.Stop(Seconds(m_totalTime));
+
+    NS_LOG_UNCOND("Traffic: node-" << srcIdx << " -> node-" << dstIdx
+                  << " (" << dstAddr << ") every " << interval << "s");
+
+    // Hook metrics
+    Ptr<UdpEchoClient> udpClient = DynamicCast<UdpEchoClient>(clientApp.Get(0));
+    if (udpClient)
     {
-        // Chon dest khac i
-        uint32_t j;
-        do { j = static_cast<uint32_t>(rng->GetInteger(0, m_size - 1)); }
-        while (j == i);
-
-        Ipv4Address dstAddr = m_interfaces.GetAddress(j);
-
-        UdpEchoClientHelper echoClient(dstAddr, port);
-        echoClient.SetAttribute("MaxPackets", UintegerValue(1000000));
-        echoClient.SetAttribute("Interval",   TimeValue(Seconds(interval)));
-        echoClient.SetAttribute("PacketSize", UintegerValue(pktSize));
-
-        ApplicationContainer clientApp = echoClient.Install(m_nodes.Get(i));
-        // Stagger start time de tranh collision: moi node bat dau sau T_setup + i*0.05s
-        double nodeStartTime = startTime + i * 0.05;
-        clientApp.Start(Seconds(nodeStartTime));
-        clientApp.Stop(Seconds(m_totalTime));
-
-        // Hook metrics
-        Ptr<UdpEchoClient> udpClient = DynamicCast<UdpEchoClient>(clientApp.Get(0));
-        if (udpClient)
-        {
-            udpClient->TraceConnectWithoutContext(
-                "Tx", MakeBoundCallback(&DpcrTxTrace, m_metrics, m_sendTimes));
-            udpClient->TraceConnectWithoutContext(
-                "Rx", MakeBoundCallback(&DpcrRxTrace, m_metrics, m_sendTimes));
-        }
-
-        NS_LOG_UNCOND("Node " << i << " -> node " << j
-                      << " (" << dstAddr << ")");
+        udpClient->TraceConnectWithoutContext(
+            "Tx", MakeBoundCallback(&DpcrTxTrace, m_metrics, m_sendTimes));
+        udpClient->TraceConnectWithoutContext(
+            "Rx", MakeBoundCallback(&DpcrRxTrace, m_metrics, m_sendTimes));
     }
 }
 

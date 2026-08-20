@@ -74,22 +74,17 @@ struct ClusterState
     }
 
     /// Soft Reset — dung khi bat dau chu ky moi (tai t = k*T_cycle):
-    /// Luu neighbors vao shadowNeighbors, xoa trang thai cluster,
-    /// NHUNG giu lai neighbors de RREQ forwarding van hoat dong trong T_setup.
+    /// Xoa trang thai cluster de tich luy moi trong T_setup.
     void SoftReset()
     {
-        shadowNeighbors = neighbors;   // sao luu truoc khi xoa
-        neighbors.clear();             // xoa de tich luy moi trong T_setup
+        neighbors.clear();
         goList.clear();
         gmMembers.clear();
         nmSet.clear();
         neighborGoList.clear();
         role     = NodeRole::GM;
         isSilent = false;
-        // RecvPacket se tu dong them lai neighbors moi khi nhan SETUP_GO/GM
     }
-
-    std::set<Ipv4Address> shadowNeighbors; ///< Backup neighbors tu chu ky truoc
 
     /// neighborGoList[u] = GO_List(u) — danh sach GO ma lang gieng u biet
     /// Duoc cap nhat khi nhan SETUP_GM reply tu u (u dinh kem goList cua no)
@@ -215,7 +210,7 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     void OnMacRetryExceeded(Ipv4Address nextHop);
     void StartLocalRepair(Ipv4Address dst, Ptr<Packet> payload,
                           Ipv4Address failedHop, Ipv4Address prevHop);
-    void RecvLocalRreq(Ptr<Packet> p, Ipv4Address sender); // TODO Task 13.1
+    void RecvLocalRreq(Ptr<Packet> p, Ipv4Address sender);
     void RecvLocalRrep(Ptr<Packet> p, Ipv4Address sender);
     void LocalRepairTimeout(Ipv4Address dst, Ptr<Packet> payload, Ipv4Address failedHop);
     void SendRerr(Ipv4Address dst, Ptr<Packet> piggybackPayload);
@@ -228,10 +223,13 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     // ─── Getters (cho test) ──────────────────────────────────────────────
     NodeRole                      GetRole()            const { return m_clusterState.role; }
     const std::set<Ipv4Address>&  GetGoList()          const { return m_clusterState.goList; }
-    size_t                        GetVtxSize()         const;
-    bool                          IsForwardEligible()  const;
+    size_t                        GetPendingQueueSize() const { return m_pendingQueue.Size(); }
 
     void SetMetrics(Ptr<MetricsCollector> mc) { m_metrics = mc; }
+    void AssignRngStream(int64_t stream)
+    {
+        if (m_rng) m_rng->SetStream(stream);
+    }
 
   private:
     Ptr<Ipv4>             m_ipv4;
@@ -260,8 +258,7 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     // Timers
     Timer m_setupTimer;
     Timer m_hardFlushTimer;
-    // m_orphanBackoffTimer da duoc thay bang m_orphanBackoffEvent (EventId)
-    // de Cancel() dung chinh xac voi Simulator::Cancel()
+    // m_orphanBackoffEvent (EventId) duoc dung de cancel orphan backoff
 
     // RREQ sequence
     uint32_t m_rreqIdSeq{0};

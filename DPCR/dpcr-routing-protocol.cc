@@ -422,7 +422,7 @@ void
 DpcrProtocol::StartClusterSetup()
 {
     // Cluster state da duoc SoftReset trong DoHardFlush truoc khi goi ham nay.
-    // Chi reset orphan guard — KHONG goi Reset() lai de tranh xoa shadowNeighbors.
+    // Chi reset orphan guard — cluster state da duoc SoftReset trong DoHardFlush.
     m_orphanHandled = false;
 
     // Sample RNG to decide initial role
@@ -632,7 +632,6 @@ DpcrProtocol::ComputeNM()
     if (m_hardFlushCycle >= 2)
     {
         size_t flushed = m_routingTable.Flush();
-        m_clusterState.shadowNeighbors.clear();
         NS_LOG_INFO("ComputeNM: Hard Flush executed, flushed=" << flushed << " RT entries");
         if (m_metrics)
             m_metrics->OnHardFlush(flushed);
@@ -744,7 +743,6 @@ DpcrProtocol::SendRreq(Ipv4Address dst)
     if (m_metrics)
     {
         m_metrics->OnRreqSent();
-        m_metrics->OnControlBytesSent(p->GetSize());
     }
 
     // 4. Broadcast
@@ -869,8 +867,6 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
     fwdPkt->AddHeader(fwdExt);
     fwdPkt->AddHeader(fwdHdr);
 
-    if (m_metrics)
-        m_metrics->OnControlBytesSent(fwdPkt->GetSize());
 
     SendPacket(fwdPkt, Ipv4Address("255.255.255.255"), true);
     NS_LOG_INFO("RecvRreq: forwarding RREQ " << ext.rreqId
@@ -896,8 +892,6 @@ DpcrProtocol::SendRrep(Ipv4Address src, Ipv4Address dst, uint8_t hopCount, Ipv4A
     p->AddHeader(ext);
     p->AddHeader(hdr);
 
-    if (m_metrics)
-        m_metrics->OnControlBytesSent(p->GetSize());
 
     // Unicast toward the reverse path
     SendPacket(p, replyTo, false);
@@ -970,8 +964,6 @@ DpcrProtocol::RecvRrep(Ptr<Packet> p, Ipv4Address sender)
         fwdPkt->AddHeader(fwdExt);
         fwdPkt->AddHeader(fwdHdr);
 
-        if (m_metrics)
-            m_metrics->OnControlBytesSent(fwdPkt->GetSize());
 
         SendPacket(fwdPkt, fwdEntry.nextHopId, false);
         NS_LOG_INFO("RecvRrep: forwarding RREP toward " << rrepDst
@@ -1099,7 +1091,6 @@ DpcrProtocol::StartLocalRepair(Ipv4Address dst, Ptr<Packet> payload,
     Ptr<Packet> pkt = Create<Packet>();
     pkt->AddHeader(ext);
     pkt->AddHeader(hdr);
-    if (m_metrics) m_metrics->OnControlBytesSent(pkt->GetSize());
     SendPacket(pkt, Ipv4Address("255.255.255.255"), true);
     NS_LOG_INFO("StartLocalRepair: sent LOCAL_RREQ for dst=" << dst
                 << " rreqId=" << m_rreqIdSeq);
@@ -1152,10 +1143,6 @@ DpcrProtocol::RecvLocalRreq(Ptr<Packet> p, Ipv4Address sender)
         lrrep->AddHeader(rrepExt);
         lrrep->AddHeader(rrepHdr);
 
-        if (m_metrics)
-        {
-            m_metrics->OnControlBytesSent(lrrep->GetSize());
-        }
 
         SendPacket(lrrep, sender, false);
         NS_LOG_INFO("RecvLocalRreq: have route to dst=" << dst
@@ -1345,12 +1332,8 @@ DpcrProtocol::DoHardFlush()
                 << " node=" << GetLocalAddress()
                 << " deferred — RT kept until ComputeNM()");
 
-    // SoftReset: sao luu neighbors vao shadowNeighbors roi xoa,
-    // xoa cluster state nhung de IsForwardEligible() dung shadowNeighbors
-    // trong T_setup neu can (qua refNeighbors trong ComputeNM).
+    // SoftReset: xoa cluster state, tich luy moi trong T_setup
     m_clusterState.SoftReset();
-    // Sau SoftReset, neighbors da duoc xoa (chi shadowNeighbors con)
-    // — RecvPacket se tu dong them lai neighbors moi trong T_setup.
 
     // Xoa RREQ cache va in-flight set — cac entry cu ky truoc la stale
     m_rreqCache.Clear();
@@ -1378,35 +1361,6 @@ DpcrProtocol::DoHardFlush()
 
 // ─── Getters ─────────────────────────────────────────────────────────────────
 
-size_t
-DpcrProtocol::GetVtxSize() const
-{
-    // V_tx = GO nodes + GM nodes with NM != empty
-    // TODO: Triển khai đầy đủ sau khi có cluster setup
-    return 0;
-}
-
-bool
-DpcrProtocol::IsForwardEligible() const
-{
-    // V_tx = V_GO ∪ {v ∈ V_GM | NM(v) ≠ ∅}  (Req 6.2)
-    // ORPHAN không thuộc V_tx — chúng chưa ổn định vai trò cụm.
-    switch (m_clusterState.role)
-    {
-        case NodeRole::GO:
-            // GO luôn trong V_tx
-            return true;
-        case NodeRole::GM:
-            // GM trong V_tx khi va chi khi co NM != empty (la Gateway Bien gioi)
-            // GM cam lang (isSilent) khong forward RREQ — khong dem gia tri gi
-            return !m_clusterState.isSilent;
-        case NodeRole::ORPHAN:
-            // ORPHAN không được forward RREQ
-            return false;
-        default:
-            return false;
-    }
-}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -1678,8 +1632,7 @@ DpcrHelper::AssignStreams(NodeContainer c, int64_t stream)
             Ptr<DpcrProtocol>        dpcr  = DynamicCast<DpcrProtocol>(proto);
             if (dpcr)
             {
-                // TODO: assign RNG streams in Task 9
-                ++currentStream;
+                dpcr->AssignRngStream(currentStream++);
             }
         }
     }
