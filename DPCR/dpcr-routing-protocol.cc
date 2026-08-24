@@ -13,6 +13,7 @@
 #include <ns3/udp-socket-factory.h>
 #include <ns3/ipv4-interface.h>
 #include <ns3/wifi-mac-header.h>
+#include <sstream>
 
 NS_LOG_COMPONENT_DEFINE("DpcrProtocol");
 
@@ -507,6 +508,8 @@ DpcrProtocol::RecvSetupGo(Ptr<Packet> /*p*/, Ipv4Address sender)
 
     NS_LOG_INFO("RecvSetupGo: broadcast SETUP_GM from " << GetLocalAddress()
                 << " goListSize=" << m_shadowState.goList.size());
+    // BCAST_RECV log: visualizer dung de biet node nao nhan duoc SETUP_GO broadcast
+    NS_LOG_INFO("BCAST_RECV SETUP_GO from=" << sender << " recver=" << GetLocalAddress());
 }
 
 void
@@ -554,6 +557,8 @@ DpcrProtocol::RecvSetupGm(Ptr<Packet> p, Ipv4Address sender)
         m_shadowState.gmMembers.insert(sender);
         NS_LOG_INFO("RecvSetupGm (GO): added " << sender
                     << " to shadow.gmMembers, goListSize=" << senderGoList.size());
+        // BCAST_RECV log: node nay (GO) nhan duoc SETUP_GM broadcast tu sender
+        NS_LOG_INFO("BCAST_RECV SETUP_GM from=" << sender << " recver=" << GetLocalAddress());
         return;
     }
 
@@ -606,6 +611,8 @@ DpcrProtocol::RecvSetupGm(Ptr<Packet> p, Ipv4Address sender)
                     << " goListSize=" << senderGoList.size()
                     << " — not added to nmSet");
     }
+    // BCAST_RECV log: node nay (GM) nhan duoc SETUP_GM broadcast tu sender
+    NS_LOG_INFO("BCAST_RECV SETUP_GM from=" << sender << " recver=" << GetLocalAddress());
 }
 
 // 9.3c — EndPhase1: ket thuc phase 1 (t = T_phase1)
@@ -640,6 +647,26 @@ DpcrProtocol::ComputeNM()
                 << " goList.size=" << m_clusterState.goList.size()
                 << " nmSet.size="  << m_clusterState.nmSet.size()
                 << " gmMembers.size=" << m_clusterState.gmMembers.size());
+
+    // === Log topology đầy đủ để visualizer vẽ cluster links liên tục ===
+    // Format: TOPO node=<ip> role=<int> goList=<ip,ip,...> gmMembers=<ip,...> nmSet=<ip,...>
+    {
+        std::ostringstream goListStr, gmStr, nmStr;
+        bool first = true;
+        for (const auto& a : m_clusterState.goList)
+        { goListStr << (first ? "" : ",") << a; first = false; }
+        first = true;
+        for (const auto& a : m_clusterState.gmMembers)
+        { gmStr << (first ? "" : ",") << a; first = false; }
+        first = true;
+        for (const auto& a : m_clusterState.nmSet)
+        { nmStr << (first ? "" : ",") << a; first = false; }
+        NS_LOG_INFO("TOPO node=" << GetLocalAddress()
+                    << " role=" << static_cast<int>(m_clusterState.role)
+                    << " goList=" << goListStr.str()
+                    << " gmMembers=" << gmStr.str()
+                    << " nmSet=" << nmStr.str());
+    }
 
     // === Hard Flush RT ===
     // Flush ngay sau khi swap — cụm mới đã sẵn sàng, RT cũ không còn hợp lệ.
@@ -774,6 +801,8 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
         // Node này là đích — phản hồi RREP ngược về sender (previous hop).
         // hopCount bắt đầu từ 0 (khoảng cách từ dst đến chính nó).
         // Mỗi node trung gian sẽ tăng thêm 1 khi forward về src.
+        NS_LOG_INFO("BCAST_RECV RREQ from=" << sender << " recver=" << GetLocalAddress()
+                    << " rreqId=" << ext.rreqId);
         SendRrep(srcAddr, GetLocalAddress(), 0, sender);
         NS_LOG_INFO("RecvRreq: I am the destination, sending RREP back to " << sender
                     << " (rreqId=" << ext.rreqId
@@ -824,6 +853,8 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
             NS_LOG_INFO("RecvRreq: no eligible forward neighbor (role="
                         << static_cast<int>(m_clusterState.role)
                         << "), dropping RREQ " << ext.rreqId);
+            NS_LOG_INFO("BCAST_RECV RREQ from=" << sender << " recver=" << GetLocalAddress()
+                        << " rreqId=" << ext.rreqId);
             return;
         }
     }
@@ -858,6 +889,8 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
                     << " from " << sender
                     << " hop=" << static_cast<int>(ext.hopCount)
                     << " already processed, dropping");
+        NS_LOG_INFO("BCAST_RECV RREQ from=" << sender << " recver=" << GetLocalAddress()
+                    << " rreqId=" << ext.rreqId);
         return;
     }
 
@@ -877,6 +910,9 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
     NS_LOG_INFO("RecvRreq: forwarding RREQ " << ext.rreqId
                 << " src=" << srcAddr
                 << " hop=" << static_cast<int>(fwdExt.hopCount));
+    // BCAST_RECV: node nay nhan va se forward RREQ broadcast tu sender
+    NS_LOG_INFO("BCAST_RECV RREQ from=" << sender << " recver=" << GetLocalAddress()
+                << " rreqId=" << ext.rreqId);
 }
 
 // ─── Task 10.3 — SendRrep ────────────────────────────────────────────────────
