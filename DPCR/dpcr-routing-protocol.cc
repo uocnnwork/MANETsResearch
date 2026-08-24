@@ -764,11 +764,13 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
 
     if (hdr.GetTargetId() == myId)
     {
-        // Node này là đích — phản hồi RREP ngược về sender (previous hop)
-        SendRrep(srcAddr, GetLocalAddress(), ext.hopCount + 1, sender);
+        // Node này là đích — phản hồi RREP ngược về sender (previous hop).
+        // hopCount bắt đầu từ 0 (khoảng cách từ dst đến chính nó).
+        // Mỗi node trung gian sẽ tăng thêm 1 khi forward về src.
+        SendRrep(srcAddr, GetLocalAddress(), 0, sender);
         NS_LOG_INFO("RecvRreq: I am the destination, sending RREP back to " << sender
                     << " (rreqId=" << ext.rreqId
-                    << " hops=" << static_cast<int>(ext.hopCount + 1) << ")");
+                    << " hops=0)");
         return;
     }
 
@@ -950,9 +952,18 @@ DpcrProtocol::RecvRrep(Ptr<Packet> p, Ipv4Address sender)
 
     if (hasRoute)
     {
-        // Forward RREP along the known reverse route
+        // Cài route đến dst (rrepSrc) qua sender với hopCount+1.
+        // hopCount trong RREP bắt đầu từ 0 tại dst, mỗi hop về src tăng thêm 1
+        // → hopCount+1 là khoảng cách từ node này đến dst.
+        RoutingTableEntry rrepEntry(rrepSrc, sender, ext.hopCount + 1);
+        m_routingTable.AddEntry(rrepEntry);
+        NS_LOG_INFO("RecvRrep: installed route to " << rrepSrc
+                    << " via " << sender
+                    << " hops=" << static_cast<int>(ext.hopCount + 1));
+
+        // Forward RREP về src với hopCount+1
         RrepExtHeader fwdExt;
-        fwdExt.hopCount = ext.hopCount;
+        fwdExt.hopCount = ext.hopCount + 1;
 
         DpcrHeader fwdHdr(MessageType::RREP, hdr.GetSenderId(), hdr.GetTargetId());
 
@@ -960,10 +971,10 @@ DpcrProtocol::RecvRrep(Ptr<Packet> p, Ipv4Address sender)
         fwdPkt->AddHeader(fwdExt);
         fwdPkt->AddHeader(fwdHdr);
 
-
         SendPacket(fwdPkt, fwdEntry.nextHopId, false);
         NS_LOG_INFO("RecvRrep: forwarding RREP toward " << rrepDst
-                    << " via " << fwdEntry.nextHopId);
+                    << " via " << fwdEntry.nextHopId
+                    << " hops=" << static_cast<int>(fwdExt.hopCount));
     }
     else
     {
@@ -1250,6 +1261,17 @@ DpcrProtocol::SendRerr(Ipv4Address dst, Ptr<Packet> piggybackPayload)
 {
     NS_LOG_FUNCTION(this << dst);
 
+    // Tìm upstream node — node đã gửi gói DATA về dst đến node này.
+    // m_prevHopMap được cập nhật trong RouteInput mỗi khi forward DATA.
+    auto phIt = m_prevHopMap.find(dst);
+    if (phIt == m_prevHopMap.end())
+    {
+        // Không biết upstream — không có chỗ để unicast, drop.
+        NS_LOG_WARN("SendRerr: no upstream node known for dst=" << dst << ", dropping RERR");
+        return;
+    }
+    Ipv4Address upstream = phIt->second;
+
     uint16_t dstId = static_cast<uint16_t>(dst.Get() & 0xFFFF);
 
     // Build packet: start with payload copy (if any), then prepend RERR header
@@ -1258,12 +1280,12 @@ DpcrProtocol::SendRerr(Ipv4Address dst, Ptr<Packet> piggybackPayload)
     p->AddHeader(hdr);
 
     NS_LOG_INFO("SendRerr: dst=" << dst
+                << " upstream=" << upstream
                 << " payloadBytes="
                 << (piggybackPayload ? piggybackPayload->GetSize() : 0));
 
-    // Broadcast RERR — source will receive it and re-enqueue the payload
-    // (SendPacket already records OnControlBytesSent internally)
-    SendPacket(p, Ipv4Address("255.255.255.255"), true);
+    // Unicast RERR ngược về upstream (node đã gửi DATA đến node này)
+    SendPacket(p, upstream, false);
 }
 
 // ─── Task 13.3 — RecvRerr ────────────────────────────────────────────────────
@@ -1285,14 +1307,43 @@ DpcrProtocol::RecvRerr(Ptr<Packet> p, Ipv4Address sender)
                 << " dst=" << dst
                 << " payloadBytes=" << pkt->GetSize());
 
-    // Req 8.6, 8.7: re-enqueue piggybacked payload into PendingQueue.
-    // DpcrPendingQueue::Enqueue() performs ID-based Overwrite automatically
-    // when an entry with the same Dest_ID already exists.
-    if (pkt->GetSize() > 0)
+    // Xóa route hỏng đến dst
+    m_routingTable.DeleteEntry(dst);
+
+    // Kiểm tra xem node này có phải là src gốc (người khởi tạo DATA) không.
+    // Nếu có upstream → forward RERR tiếp về upstream.
+    // Nếu không có upstream → node này là src gốc → re-enqueue payload.
+    auto phIt = m_prevHopMap.find(dst);
+    if (phIt != m_prevHopMap.end())
     {
-        PendingQueueEntry pqe(dst, pkt, Simulator::Now());
-        m_pendingQueue.Enqueue(pqe);
-        NS_LOG_INFO("RecvRerr: re-enqueued payload for dst=" << dst);
+        Ipv4Address upstream = phIt->second;
+
+        // Forward RERR unicast về upstream
+        Ptr<Packet> fwdPkt = pkt->GetSize() > 0 ? pkt->Copy() : Create<Packet>();
+        uint16_t    dstId  = static_cast<uint16_t>(dst.Get() & 0xFFFF);
+        DpcrHeader  fwdHdr(MessageType::RERR, hdr.GetSenderId(), dstId);
+        fwdPkt->AddHeader(fwdHdr);
+
+        SendPacket(fwdPkt, upstream, false);
+        NS_LOG_INFO("RecvRerr: forwarding RERR toward upstream=" << upstream
+                    << " for dst=" << dst);
+    }
+    else
+    {
+        // Node này là src gốc — re-enqueue payload để thử lại route discovery.
+        // Req 8.6, 8.7: re-enqueue piggybacked payload into PendingQueue.
+        if (pkt->GetSize() > 0)
+        {
+            PendingQueueEntry pqe(dst, pkt, Simulator::Now());
+            m_pendingQueue.Enqueue(pqe);
+            NS_LOG_INFO("RecvRerr: I am the source, re-enqueued payload for dst=" << dst);
+        }
+
+        // Xóa pending RREQ suppression để có thể phát RREQ mới
+        m_pendingRreq.erase(dst);
+
+        // Phát RREQ mới để tìm lại route
+        SendRreq(dst);
     }
 }
 
