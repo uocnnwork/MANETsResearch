@@ -248,7 +248,8 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     double   m_alpha{0.005};   ///< 5 ms per neighbor (seconds)
 
     // State
-    ClusterState     m_clusterState;
+    ClusterState     m_clusterState;  ///< Main cluster state — dùng cho routing
+    ClusterState     m_shadowState;   ///< Shadow buffer — thu thập trong T_setup, swap vào main khi kết thúc
     DpcrRoutingTable m_routingTable;
     DpcrPendingQueue m_pendingQueue;
     RreqCache        m_rreqCache;
