@@ -56,10 +56,10 @@ struct ClusterState
 {
     NodeRole              role{NodeRole::GM};
     std::set<Ipv4Address> goList;    ///< GO_List(v): các GO nghe thấy
-    std::set<Ipv4Address> gmMembers; ///< GM(v): thành viên (chỉ nếu role==GO)
-    std::set<Ipv4Address> nmSet;     ///< NM(v): GM biên giới
+    std::set<Ipv4Address> gmMembers; ///< GM(v): thành viên trực thuộc (chỉ có nghĩa khi role==GO)
+    std::set<Ipv4Address> nmSet;     ///< NM(v): GM biên giới liên cụm (chỉ có nghĩa khi role==GM)
+                                     ///<   = {u∈V_GM | GO_List(u) \ GO_List(v) ≠ ∅}
     std::set<Ipv4Address> neighbors; ///< N(v): tất cả láng giềng đang nghe thấy
-    bool                  isSilent{false}; ///< NM(v)==∅ && role==GM → không forward RREQ
 
     /// Xoa sach hoan toan — dung sau ComputeNM() khi cluster moi da on dinh
     void Reset()
@@ -69,8 +69,7 @@ struct ClusterState
         nmSet.clear();
         neighbors.clear();
         neighborGoList.clear();
-        role     = NodeRole::GM;
-        isSilent = false;
+        role = NodeRole::GM;
     }
 
     /// Soft Reset — dung khi bat dau chu ky moi (tai t = k*T_cycle):
@@ -82,8 +81,7 @@ struct ClusterState
         gmMembers.clear();
         nmSet.clear();
         neighborGoList.clear();
-        role     = NodeRole::GM;
-        isSilent = false;
+        role = NodeRole::GM;
     }
 
     /// neighborGoList[u] = GO_List(u) — danh sach GO ma lang gieng u biet
@@ -148,8 +146,8 @@ class RreqCache
     std::list<RreqCacheKey>                             m_lruList;
     std::map<RreqCacheKey, std::list<RreqCacheKey>::iterator> m_lruIndex;
 
-    void EvictLru();
-    void TouchKey(const RreqCacheKey& key);
+    void EvictLru(); // giải phóng bộ nhớ bằng cách loại bỏ phần tử theo thuật toán LRU (Least Recently Used - Ít được sử dụng gần đây nhất).
+    void TouchKey(const RreqCacheKey& key); // đánh dấu rằng gói này vừa mới được hệ thống chạm tới
 };
 
 // ─── DpcrProtocol ────────────────────────────────────────────────────────────
@@ -196,7 +194,7 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     void RecvSetupGo(Ptr<Packet> p, Ipv4Address sender);
     void RecvSetupGm(Ptr<Packet> p, Ipv4Address sender);
     void EndPhase1();   ///< t=T_phase1: swap shadow→main, goi HandleOrphan
-    void ComputeNM();   ///< t=T_phase1+T_phase2: Hard Flush + chot isSilent
+    void ComputeNM();   ///< t=T_phase1+T_phase2: Hard Flush + log cluster state
     void HandleOrphan();
     void OrphanBackoffExpired();
 

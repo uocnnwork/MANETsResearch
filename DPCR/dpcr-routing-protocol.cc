@@ -54,17 +54,19 @@ RreqCache::UpdateEntry(const RreqCacheKey& key, uint8_t hopCount, Ipv4Address pr
         m_lruIndex.emplace(key, std::prev(m_lruList.end()));
         return true; // lần đầu → forward
     }
-    // Cập nhật nếu hopCount tốt hơn
+    // Cập nhật nếu hopCount tốt hơn — nhưng KHÔNG forward lại
+    // vì node nay da forward RREQ nay truoc do roi,
+    // downstream da nhan duoc, chi can cap nhat reverse route la du.
     if (hopCount < it->second.hopCount)
     {
         it->second.hopCount  = hopCount;
         it->second.prevHop   = prevHop;
         it->second.timestamp = Simulator::Now();
         TouchKey(key);
-        return true; // shorter path → forward
+        return false; // shorter path found — cap nhat cache nhung KHONG forward lai
     }
     TouchKey(key);
-    return false; // không cải thiện → drop
+    return false; // khong cai thien → drop
 }
 
 bool
@@ -439,11 +441,8 @@ DpcrProtocol::StartClusterSetup()
     }
 
     // Schedule 2-phase cluster setup:
-    //   T_phase1 = 50ms : GO/GM broadcast da lan truyen xong → EndPhase1
-    //                     Ket thuc phase 1, kiem tra orphan, khoi dong backoff
-    //   T_phase1+T_phase2 = 170ms : ComputeNM
-    //                     Orphan backoff (toi da 110ms) da ket thuc
-    //                     Chot isSilent, Hard Flush RT
+    //   T_phase1 = 50ms : EndPhase1 — ket thuc pha 1, kiem tra orphan
+    //   T_phase1+T_phase2 = 170ms : ComputeNM — Hard Flush + log trang thai
     Simulator::Schedule(m_tPhase1,            &DpcrProtocol::EndPhase1, this);
     Simulator::Schedule(m_tPhase1 + m_tPhase2, &DpcrProtocol::ComputeNM,  this);
 
@@ -501,7 +500,7 @@ DpcrProtocol::RecvSetupGo(Ptr<Packet> /*p*/, Ipv4Address sender)
     Ptr<Packet> bcast = Create<Packet>(buf.data(), buf.size());
     DpcrHeader  reply(MessageType::SETUP_GM, GetNodeId(), 0);
     bcast->AddHeader(reply);
-    // BROADCAST — khong phai unicast ve GO
+
     SendPacket(bcast, Ipv4Address("255.255.255.255"), true);
 
     NS_LOG_INFO("RecvSetupGo: broadcast SETUP_GM from " << GetLocalAddress()
@@ -620,7 +619,6 @@ DpcrProtocol::EndPhase1()
 
     // Kiem tra orphan va khoi dong backoff neu can.
     // Orphan backoff chay trong T_phase2 = 120ms.
-    // ComputeNM se chot isSilent sau khi phase 2 ket thuc.
     HandleOrphan();
 }
 
@@ -643,16 +641,12 @@ DpcrProtocol::ComputeNM()
 
     // nmSet da duoc cap nhat truc tiep trong RecvSetupGm khi nhan SETUP_GM
     // broadcast tu cac GM lang gieng trong suot phase 1 (T_phase1=50ms).
-    // HandleOrphan da duoc goi trong EndPhase1() — tai day chi chot isSilent.
-
-    m_clusterState.isSilent =
-        (m_clusterState.role == NodeRole::GM && m_clusterState.nmSet.empty());
+    // HandleOrphan da duoc goi trong EndPhase1() — tai day chi log trang thai.
 
     NS_LOG_INFO("ComputeNM: role=" << static_cast<int>(m_clusterState.role)
                 << " goList.size=" << m_clusterState.goList.size()
                 << " nmSet.size="  << m_clusterState.nmSet.size()
-                << " gmMembers.size=" << m_clusterState.gmMembers.size()
-                << " isSilent=" << m_clusterState.isSilent);
+                << " gmMembers.size=" << m_clusterState.gmMembers.size());
     // HandleOrphan KHONG goi tai day — da goi trong EndPhase1()
 }
 
@@ -830,21 +824,14 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
     key.sourceId = srcAddr; // pseudo-address nhất quán từ senderId 16-bit
     key.rreqId   = ext.rreqId;
 
+    // 4. RREQ Cache: chi forward lan dau tien (IsNew).
+    //    Neu da gap truoc do (ke ca hopCount nho hon) → cap nhat cache nhung KHONG forward.
+    //    Viec cap nhat hopCount da duoc xu ly trong UpdateEntry.
     bool shouldForward = m_rreqCache.UpdateEntry(key, ext.hopCount, sender);
-    if (!shouldForward)
-    {
-        // Req 6.5: hop mới >= hop đã biết → drop để chống bão quảng bá
-        NS_LOG_INFO("RecvRreq: RREQ " << ext.rreqId
-                    << " from " << sender
-                    << " hop=" << static_cast<int>(ext.hopCount)
-                    << " not improving cached hop, dropping");
-        return;
-    }
 
-    // 5. Req 6.3: Lưu đường lùi (reverse path) vào routing table để RREP
-    //    có thể đi ngược về nguồn khi đến node trung gian.
-    //    Entry: dest = srcAddr (RREQ originator), nextHop = sender (previous hop).
-    //    Chỉ cài đặt nếu hop mới tốt hơn entry hiện tại.
+    // 5. Luu reverse path vao routing table (bat ke co forward hay khong).
+    //    Neu RREQ nay mang hop tot hon entry hien tai → cap nhat de RREP di nguoc duoc
+    //    tren con duong ngan nhat.
     RoutingTableEntry reverseEntry;
     bool hasReverse = m_routingTable.LookupRoute(srcAddr, reverseEntry);
     if (!hasReverse || (ext.hopCount + 1) < reverseEntry.hopCount)
@@ -854,6 +841,15 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
         NS_LOG_INFO("RecvRreq: installed reverse route to " << srcAddr
                     << " via " << sender
                     << " hops=" << static_cast<int>(ext.hopCount + 1));
+    }
+
+    if (!shouldForward)
+    {
+        NS_LOG_INFO("RecvRreq: RREQ " << ext.rreqId
+                    << " from " << sender
+                    << " hop=" << static_cast<int>(ext.hopCount)
+                    << " already processed, dropping");
+        return;
     }
 
     // 6. Req 6.3 / 6.4: Forward RREQ với hop count tăng thêm 1
