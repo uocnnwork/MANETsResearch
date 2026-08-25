@@ -3,6 +3,7 @@
 #include <ns3/double.h>
 #include <ns3/inet-socket-address.h>
 #include <ns3/ipv4-l3-protocol.h>
+#include <ns3/udp-header.h>
 #include <ns3/ipv4-route.h>
 #include <ns3/log.h>
 #include <ns3/names.h>
@@ -881,9 +882,15 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
 
     if (hdr.GetTargetId() == myId)
     {
-        // Node này là đích — phản hồi RREP ngược về sender (previous hop).
+        // Node này là đích — lưu reverse route về src qua sender (immediate upstream)
+        // trước khi gửi RREP, để SendPacket unicast có thể tra RT nếu cần.
+        RoutingTableEntry rev(srcAddr, sender, ext.hopCount + 1);
+        m_routingTable.AddEntry(rev);
+        NS_LOG_INFO("RecvRreq: I am destination, stored reverse route to "
+                    << srcAddr << " via " << sender
+                    << " hops=" << static_cast<int>(ext.hopCount + 1));
+
         // hopCount bắt đầu từ 0 (khoảng cách từ dst đến chính nó).
-        // Mỗi node trung gian sẽ tăng thêm 1 khi forward về src.
         NS_LOG_INFO("BCAST_RECV RREQ from=" << sender << " recver=" << GetLocalAddress()
                     << " rreqId=" << ext.rreqId);
         SendRrep(srcAddr, GetLocalAddress(), 0, sender);
@@ -1716,7 +1723,42 @@ DpcrProtocol::SendPacket(Ptr<Packet> p, Ipv4Address dst, bool broadcast)
     }
     else
     {
-        m_socket->SendTo(p, 0, InetSocketAddress(dst, DPCR_PORT));
+        // Unicast control packet (RREP, RERR, ...) luôn gửi đến 1-hop neighbor.
+        // Bypass routing stack hoàn toàn qua Ipv4L3Protocol::SendWithHeader +
+        // Ipv4Route tạo tay, tránh RouteOutput drop khi RT chưa có entry cho dst.
+        Ptr<Ipv4L3Protocol> l3 = m_ipv4 ? m_ipv4->GetObject<Ipv4L3Protocol>() : nullptr;
+        if (l3 && m_ipv4->GetNInterfaces() > 1)
+        {
+            // Đóng gói UDP header thủ công
+            UdpHeader udpHdr;
+            udpHdr.SetSourcePort(DPCR_PORT);
+            udpHdr.SetDestinationPort(DPCR_PORT);
+            Ptr<Packet> pkt = p->Copy();
+            pkt->AddHeader(udpHdr);
+
+            // Route tạo tay: gateway = dst (1-hop neighbor, không qua RT)
+            Ptr<Ipv4Route> route = Create<Ipv4Route>();
+            route->SetDestination(dst);
+            route->SetGateway(dst);
+            route->SetSource(GetLocalAddress());
+            route->SetOutputDevice(m_ipv4->GetNetDevice(1));
+
+            // IP header
+            Ipv4Header ipHdr;
+            ipHdr.SetSource(GetLocalAddress());
+            ipHdr.SetDestination(dst);
+            ipHdr.SetProtocol(17); // UDP
+            ipHdr.SetTtl(64);
+            ipHdr.SetPayloadSize(pkt->GetSize());
+
+            // SendWithHeader bypass routing stack, gọi thẳng SendRealOut
+            l3->SendWithHeader(pkt, ipHdr, route);
+        }
+        else
+        {
+            // Fallback nếu l3 chưa sẵn sàng
+            m_socket->SendTo(p, 0, InetSocketAddress(dst, DPCR_PORT));
+        }
     }
 }
 

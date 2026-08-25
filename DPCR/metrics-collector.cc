@@ -35,20 +35,18 @@ MetricsCollector::OnDataOriginated(uint64_t uid)
 void
 MetricsCollector::OnDataDelivered(uint64_t uid)
 {
-    ++m_metrics.dataDelivered;
     auto it = m_sendTimes.find(uid);
     if (it != m_sendTimes.end())
     {
+        ++m_metrics.dataDelivered;
         double delayMs = (Simulator::Now() - it->second).GetMilliSeconds();
         m_metrics.totalE2eDelayMs += delayMs;
         m_sendTimes.erase(it);
         NS_LOG_DEBUG("MetricsCollector: delivered uid=" << uid
                      << " delay=" << delayMs << "ms");
     }
-    else
-    {
-        NS_LOG_DEBUG("MetricsCollector: delivered uid=" << uid << " (no sendTime found)");
-    }
+    // uid không có trong sendTimes → packet không phải do node này originate
+    // (echo reply, traffic từ node khác) → bỏ qua, không đếm
 }
 
 void
