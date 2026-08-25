@@ -328,32 +328,43 @@ DpcrProtocol::RouteInput(Ptr<const Packet>              p,
                 break;
             }
         }
-        // Luu prevHop = immediate upstream node (node ngay truoc vua forward goi nay den day).
-        // Dung ARP cache cua interface nhan packet (idev) de tim MAC→IP cua sender.
-        // Khi packet den tu node B, B phai co ARP entry trong cache cua idev nay.
-        // Tim entry ARP nao la "alive" va match voi neighbor trong routing table:
-        //   entry.nextHopId trong routing table nao tro ve src (header.GetSource())
-        //   qua 1 hop la candidate tot nhat.
+        // Lưu prevHop = immediate upstream node (node ngay trước vừa forward gói này đến đây).
+        // Dùng m_lastMacSender[idev] được cập nhật bởi OnPromiscRx ngay khi frame đến
+        // tại lớp MAC — đây là Addr2 thực sự, đúng cho mọi multi-hop path.
         {
             bool foundPrevHop = false;
-            Ptr<Ipv4L3Protocol> l3 = m_ipv4->GetObject<Ipv4L3Protocol>();
-            if (l3)
+
+            auto macIt = m_lastMacSender.find(GetPointer(idev));
+            if (macIt != m_lastMacSender.end())
             {
-                uint32_t ifIdx = idev->GetIfIndex();
-                if (ifIdx < m_ipv4->GetNInterfaces())
+                auto ipIt = m_macToIpMap.find(macIt->second);
+                if (ipIt != m_macToIpMap.end())
                 {
-                    Ptr<Ipv4Interface> iface = l3->GetInterface(ifIdx);
-                    if (iface)
+                    m_prevHopMap[dst] = ipIt->second;
+                    foundPrevHop = true;
+                    NS_LOG_DEBUG("RouteInput: prevHop for dst=" << dst
+                                 << " = " << ipIt->second
+                                 << " (via PromiscRx Addr2 " << macIt->second << ")");
+                }
+            }
+
+            if (!foundPrevHop)
+            {
+                // Fallback: MAC→IP chưa resolve (ARP chưa xong).
+                // Dùng ARP cache với reverse route lookup — đúng khi route ngược tồn tại.
+                Ptr<Ipv4L3Protocol> l3 = m_ipv4->GetObject<Ipv4L3Protocol>();
+                if (l3)
+                {
+                    uint32_t ifIdx = idev->GetIfIndex();
+                    if (ifIdx < m_ipv4->GetNInterfaces())
                     {
-                        Ptr<ArpCache> arpCache = iface->GetArpCache();
+                        Ptr<Ipv4Interface> iface = l3->GetInterface(ifIdx);
+                        Ptr<ArpCache> arpCache = iface ? iface->GetArpCache() : nullptr;
                         if (arpCache)
                         {
-                            // Tim neighbor nao co ARP entry alive va la next-hop
-                            // tren duong nguoc lai ve header.GetSource()
                             RoutingTableEntry revEntry;
                             if (m_routingTable.LookupRoute(header.GetSource(), revEntry))
                             {
-                                // revEntry.nextHopId la node ngay truoc (B) tren reverse path
                                 ArpCache::Entry* arpEntry = arpCache->Lookup(revEntry.nextHopId);
                                 if (arpEntry && arpEntry->IsAlive())
                                 {
@@ -361,19 +372,20 @@ DpcrProtocol::RouteInput(Ptr<const Packet>              p,
                                     foundPrevHop = true;
                                     NS_LOG_DEBUG("RouteInput: prevHop for dst=" << dst
                                                  << " = " << revEntry.nextHopId
-                                                 << " (via reverse route to src)");
+                                                 << " (via reverse route fallback)");
                                 }
                             }
                         }
                     }
                 }
             }
+
             if (!foundPrevHop)
             {
-                // Fallback: 1-hop path hoac ARP chua resolve → src chinh la immediate sender
+                // Last-resort fallback: chỉ đúng với 1-hop path.
                 m_prevHopMap[dst] = header.GetSource();
                 NS_LOG_DEBUG("RouteInput: prevHop for dst=" << dst
-                             << " fallback = " << header.GetSource());
+                             << " last-resort fallback = " << header.GetSource());
             }
         }
         // Ghi nhận intermediate hop forward packet
@@ -1795,14 +1807,13 @@ DpcrProtocol::RegisterMacCallback(Ptr<NetDevice> dev)
         NS_LOG_INFO("RegisterMacCallback: connected DroppedMpdu trace on interface");
     }
 
-    // Đăng ký MacRx để track immediate sender MAC trước khi RouteInput được gọi
-    bool okRx = mac->TraceConnectWithoutContext(
-        "MacRx",
-        MakeCallback(&DpcrProtocol::OnMacRx, this));
-    if (!okRx)
-    {
-        NS_LOG_WARN("RegisterMacCallback: failed to connect MacRx trace source");
-    }
+    // Đăng ký PromiscReceiveCallback để lấy Addr2 (immediate MAC sender) từ mỗi frame.
+    // SetPromiscReceiveCallback callback có signature:
+    //   bool(Ptr<NetDevice>, Ptr<const Packet>, uint16_t, const Address& src,
+    //        const Address& dst, PacketType)
+    // trong đó src = Addr2 = MAC của node vừa gửi frame này đến node hiện tại.
+    wifiDev->SetPromiscReceiveCallback(
+        MakeCallback(&DpcrProtocol::OnPromiscRx, this));
 }
 
 void
@@ -1812,13 +1823,53 @@ DpcrProtocol::OnMacDroppedMpdu(WifiMacDropReason /*reason*/, Ptr<const WifiMpdu>
     OnMacTxFailed(mpdu);
 }
 
-void
-DpcrProtocol::OnMacRx(Ptr<const Packet> /*pkt*/)
+bool
+DpcrProtocol::OnPromiscRx(Ptr<NetDevice>        dev,
+                           Ptr<const Packet>     /*pkt*/,
+                           uint16_t              /*protocol*/,
+                           const Address&        src,
+                           const Address&        /*dst*/,
+                           NetDevice::PacketType /*pktType*/)
 {
-    // MacRx trace chỉ cung cấp Ptr<const Packet>, không có MAC header.
-    // Không thể extract Addr2 từ đây.
-    // m_lastMacSender được cập nhật từ RecvPacket thông qua UDP source address
-    // cho control packets; với DATA packets, fallback dùng ARP cache trong RouteInput.
+    // src = Addr2 từ MAC frame = immediate sender MAC,
+    // đúng cho mọi multi-hop path (không phụ thuộc vào IP header).
+    if (!Mac48Address::IsMatchingType(src))
+        return false;
+
+    Mac48Address senderMac = Mac48Address::ConvertFrom(src);
+
+    // Lưu MAC sender cuối cùng theo NetDevice để RouteInput tra ngay sau.
+    m_lastMacSender[GetPointer(dev)] = senderMac;
+
+    // Cập nhật MAC→IP mapping qua ArpCache::LookupInverse nếu chưa có.
+    if (m_macToIpMap.find(senderMac) == m_macToIpMap.end())
+    {
+        Ptr<Ipv4L3Protocol> l3 = m_ipv4 ? m_ipv4->GetObject<Ipv4L3Protocol>() : nullptr;
+        if (l3)
+        {
+            uint32_t ifIdx = dev->GetIfIndex();
+            if (ifIdx < m_ipv4->GetNInterfaces())
+            {
+                Ptr<Ipv4Interface> iface = l3->GetInterface(ifIdx);
+                Ptr<ArpCache> arpCache = iface ? iface->GetArpCache() : nullptr;
+                if (arpCache)
+                {
+                    auto entries = arpCache->LookupInverse(senderMac);
+                    if (!entries.empty() && entries.front()->IsAlive())
+                    {
+                        Ipv4Address senderIp = entries.front()->GetIpv4Address();
+                        m_macToIpMap[senderMac] = senderIp;
+                        NS_LOG_DEBUG("OnPromiscRx: mapped " << senderMac
+                                     << " → " << senderIp);
+                    }
+                }
+            }
+        }
+    }
+
+    NS_LOG_DEBUG("OnPromiscRx: dev=" << dev->GetIfIndex()
+                 << " senderMac=" << senderMac);
+    return false; // Không consume packet — để IP stack tiếp tục bình thường
 }
 
 void

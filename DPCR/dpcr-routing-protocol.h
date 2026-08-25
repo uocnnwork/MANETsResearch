@@ -274,9 +274,10 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     // MAC retry tracking: nextHop → retry_count
     std::map<Ipv4Address, uint32_t> m_macRetryCount;
 
-    // Last MAC-layer sender seen per interface index — cập nhật bởi OnMacRx trace.
+    // Last MAC-layer sender seen per NetDevice — cập nhật bởi OnPromiscRx.
+    // Key: raw pointer của NetDevice (dùng làm index nhẹ, không giữ ownership).
     // Dùng để populate m_prevHopMap với immediate upstream IP thay vì original source.
-    Mac48Address m_lastMacSender;
+    std::map<const NetDevice*, Mac48Address> m_lastMacSender;
 
     // Destinations for which an RREQ is currently in-flight (to suppress duplicate RREQs)
     std::set<Ipv4Address> m_pendingRreq;
@@ -315,9 +316,16 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     // Adapter: DroppedMpdu trace has signature (WifiMacDropReason, Ptr<const WifiMpdu>)
     void OnMacDroppedMpdu(WifiMacDropReason reason, Ptr<const WifiMpdu> mpdu);
 
-    // Adapter: MacRx trace — cập nhật MAC sender ngay trước khi RouteInput được gọi
-    // Signature: void(Ptr<const Packet>)
-    void OnMacRx(Ptr<const Packet> pkt);
+    // Promiscuous receive callback — lấy Addr2 (immediate MAC sender) từ mỗi frame nhận được.
+    // Signature khớp với NetDevice::PromiscReceiveCallback:
+    //   bool(Ptr<NetDevice> dev, Ptr<const Packet> pkt, uint16_t protocol,
+    //        const Address& src, const Address& dst, PacketType pktType)
+    bool OnPromiscRx(Ptr<NetDevice>   dev,
+                     Ptr<const Packet> pkt,
+                     uint16_t          protocol,
+                     const Address&    src,
+                     const Address&    dst,
+                     NetDevice::PacketType pktType);
 
     // Rebuild MAC→IP map from ARP cache using known neighbors
     void UpdateMacToIpMap();
