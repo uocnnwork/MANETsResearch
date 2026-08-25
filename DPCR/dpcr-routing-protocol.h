@@ -206,12 +206,12 @@ class DpcrProtocol : public Ipv4RoutingProtocol
 
     // ─── Route Maintenance ───────────────────────────────────────────────
     void OnMacRetryExceeded(Ipv4Address nextHop);
-    void StartLocalRepair(Ipv4Address dst, Ptr<Packet> payload,
+    void StartLocalRepair(Ipv4Address dst, const PendingQueueEntry& pqe,
                           Ipv4Address failedHop, Ipv4Address prevHop);
     void RecvLocalRreq(Ptr<Packet> p, Ipv4Address sender);
     void RecvLocalRrep(Ptr<Packet> p, Ipv4Address sender);
-    void LocalRepairTimeout(Ipv4Address dst, Ptr<Packet> payload, Ipv4Address failedHop);
-    void SendRerr(Ipv4Address dst, Ptr<Packet> piggybackPayload);
+    void LocalRepairTimeout(Ipv4Address dst, Ipv4Address failedHop);
+    void SendRerr(Ipv4Address dst, Ptr<Packet> piggybackPayload, uint8_t protocol);
     void RecvRerr(Ptr<Packet> p, Ipv4Address sender);
 
     // ─── Hard Flush ──────────────────────────────────────────────────────
@@ -293,6 +293,8 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     struct LocalRepairState
     {
         Ptr<Packet>  payload;
+        Ipv4Header   ipHeader;   ///< IP header gốc của payload (để flush đúng sau recovery)
+        Ipv4RoutingProtocol::UnicastForwardCallback ucb; ///< ucb gốc (null nếu từ RouteOutput)
         Ipv4Address  failedHop;
     };
     std::map<Ipv4Address, LocalRepairState> m_localRepairState;
@@ -314,8 +316,8 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     void OnMacDroppedMpdu(WifiMacDropReason reason, Ptr<const WifiMpdu> mpdu);
 
     // Adapter: MacRx trace — cập nhật MAC sender ngay trước khi RouteInput được gọi
-    // Signature: void(Ptr<const WifiMpdu>)
-    void OnMacRx(Ptr<const WifiMpdu> mpdu);
+    // Signature: void(Ptr<const Packet>)
+    void OnMacRx(Ptr<const Packet> pkt);
 
     // Rebuild MAC→IP map from ARP cache using known neighbors
     void UpdateMacToIpMap();

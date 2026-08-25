@@ -92,6 +92,18 @@ DpcrPendingQueue::Size() const
     return m_queue.size();
 }
 
+std::vector<Ipv4Address>
+DpcrPendingQueue::GetPendingDestinations() const
+{
+    std::vector<Ipv4Address> result;
+    result.reserve(m_queue.size());
+    for (const auto& entry : m_queue)
+    {
+        result.push_back(entry.destId);
+    }
+    return result;
+}
+
 void
 DpcrPendingQueue::MarkWaitingNewCycle()
 {

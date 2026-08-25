@@ -23,6 +23,40 @@ MetricsCollector::GetTypeId()
     return tid;
 }
 
+// ─── Event handlers ──────────────────────────────────────────────────────────
+
+void
+MetricsCollector::OnDataOriginated(uint64_t uid)
+{
+    ++m_metrics.dataOriginated;
+    m_sendTimes[uid] = Simulator::Now();
+}
+
+void
+MetricsCollector::OnDataDelivered(uint64_t uid)
+{
+    ++m_metrics.dataDelivered;
+    auto it = m_sendTimes.find(uid);
+    if (it != m_sendTimes.end())
+    {
+        double delayMs = (Simulator::Now() - it->second).GetMilliSeconds();
+        m_metrics.totalE2eDelayMs += delayMs;
+        m_sendTimes.erase(it);
+        NS_LOG_DEBUG("MetricsCollector: delivered uid=" << uid
+                     << " delay=" << delayMs << "ms");
+    }
+    else
+    {
+        NS_LOG_DEBUG("MetricsCollector: delivered uid=" << uid << " (no sendTime found)");
+    }
+}
+
+void
+MetricsCollector::OnDataForwarded()
+{
+    ++m_metrics.dataForwarded;
+}
+
 void
 MetricsCollector::OnRreqSent()
 {
@@ -33,20 +67,6 @@ void
 MetricsCollector::OnControlBytesSent(uint32_t bytes)
 {
     m_metrics.controlBytes += bytes;
-}
-
-void
-MetricsCollector::OnDataSent()
-{
-    ++m_metrics.dataSent;
-}
-
-void
-MetricsCollector::OnDataReceived(Time sendTime)
-{
-    ++m_metrics.dataReceived;
-    double delayMs = (Simulator::Now() - sendTime).GetMilliSeconds();
-    m_metrics.totalE2eDelayMs += delayMs;
 }
 
 void
@@ -85,17 +105,36 @@ MetricsCollector::GetControlBytes() const
 double
 MetricsCollector::GetPdr() const
 {
-    if (m_metrics.dataSent == 0)
+    if (m_metrics.dataOriginated == 0)
         return 0.0;
-    return (static_cast<double>(m_metrics.dataReceived) / m_metrics.dataSent) * 100.0;
+    return (static_cast<double>(m_metrics.dataDelivered) /
+            static_cast<double>(m_metrics.dataOriginated)) * 100.0;
 }
 
 double
 MetricsCollector::GetAvgE2eDelayMs() const
 {
-    if (m_metrics.dataReceived == 0)
+    if (m_metrics.dataDelivered == 0)
         return 0.0;
-    return m_metrics.totalE2eDelayMs / static_cast<double>(m_metrics.dataReceived);
+    return m_metrics.totalE2eDelayMs / static_cast<double>(m_metrics.dataDelivered);
+}
+
+uint64_t
+MetricsCollector::GetDataOriginated() const
+{
+    return m_metrics.dataOriginated;
+}
+
+uint64_t
+MetricsCollector::GetDataDelivered() const
+{
+    return m_metrics.dataDelivered;
+}
+
+uint64_t
+MetricsCollector::GetDataForwarded() const
+{
+    return m_metrics.dataForwarded;
 }
 
 uint32_t
@@ -134,31 +173,37 @@ MetricsCollector::ExportCsv(const std::string& filename) const
         return;
     }
     ofs << "metric_name,value\n";
-    ofs << "rreq_count,"             << m_metrics.rreqCount             << "\n";
-    ofs << "control_bytes,"          << m_metrics.controlBytes          << "\n";
-    ofs << "data_sent,"              << m_metrics.dataSent              << "\n";
-    ofs << "data_received,"          << m_metrics.dataReceived          << "\n";
-    ofs << "pdr_percent,"            << std::fixed << std::setprecision(2) << GetPdr()          << "\n";
-    ofs << "avg_e2e_delay_ms,"       << std::fixed << std::setprecision(3) << GetAvgE2eDelayMs() << "\n";
-    ofs << "local_repair_success,"   << m_metrics.localRepairSuccess    << "\n";
-    ofs << "local_repair_failed,"    << m_metrics.localRepairFailed     << "\n";
-    ofs << "hard_flush_count,"       << m_metrics.hardFlushCount        << "\n";
-    ofs << "hard_flush_entries_total," << m_metrics.hardFlushEntriesTotal << "\n";
+    ofs << "rreq_count,"               << m_metrics.rreqCount              << "\n";
+    ofs << "control_bytes,"            << m_metrics.controlBytes           << "\n";
+    ofs << "data_originated,"          << m_metrics.dataOriginated         << "\n";
+    ofs << "data_delivered,"           << m_metrics.dataDelivered          << "\n";
+    ofs << "data_forwarded,"           << m_metrics.dataForwarded          << "\n";
+    ofs << "pdr_percent,"              << std::fixed << std::setprecision(2)
+                                       << GetPdr()                         << "\n";
+    ofs << "avg_e2e_delay_ms,"         << std::fixed << std::setprecision(3)
+                                       << GetAvgE2eDelayMs()               << "\n";
+    ofs << "local_repair_success,"     << m_metrics.localRepairSuccess     << "\n";
+    ofs << "local_repair_failed,"      << m_metrics.localRepairFailed      << "\n";
+    ofs << "hard_flush_count,"         << m_metrics.hardFlushCount         << "\n";
+    ofs << "hard_flush_entries_total," << m_metrics.hardFlushEntriesTotal  << "\n";
 }
 
 void
 MetricsCollector::PrintSummary(std::ostream& os) const
 {
     os << "=== DPCR Metrics Summary ===\n";
-    os << "  RREQ Count:              " << m_metrics.rreqCount          << "\n";
-    os << "  Control Bytes:           " << m_metrics.controlBytes       << "\n";
-    os << "  Data Sent:               " << m_metrics.dataSent           << "\n";
-    os << "  Data Received:           " << m_metrics.dataReceived       << "\n";
-    os << "  PDR (%):                 " << std::fixed << std::setprecision(2) << GetPdr()           << "\n";
-    os << "  Avg E2E Delay (ms):      " << std::fixed << std::setprecision(3) << GetAvgE2eDelayMs() << "\n";
-    os << "  Local Repair Success:    " << m_metrics.localRepairSuccess << "\n";
-    os << "  Local Repair Failed:     " << m_metrics.localRepairFailed  << "\n";
-    os << "  Hard Flush Count:        " << m_metrics.hardFlushCount     << "\n";
+    os << "  RREQ Count:              " << m_metrics.rreqCount             << "\n";
+    os << "  Control Bytes:           " << m_metrics.controlBytes          << "\n";
+    os << "  Data Originated:         " << m_metrics.dataOriginated        << "\n";
+    os << "  Data Delivered:          " << m_metrics.dataDelivered         << "\n";
+    os << "  Data Forwarded:          " << m_metrics.dataForwarded         << "\n";
+    os << "  PDR (%):                 " << std::fixed << std::setprecision(2)
+                                        << GetPdr()                        << "\n";
+    os << "  Avg E2E Delay (ms):      " << std::fixed << std::setprecision(3)
+                                        << GetAvgE2eDelayMs()              << "\n";
+    os << "  Local Repair Success:    " << m_metrics.localRepairSuccess    << "\n";
+    os << "  Local Repair Failed:     " << m_metrics.localRepairFailed     << "\n";
+    os << "  Hard Flush Count:        " << m_metrics.hardFlushCount        << "\n";
     os << "  Hard Flush Entries Del.: " << m_metrics.hardFlushEntriesTotal << "\n";
 }
 

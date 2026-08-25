@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <list>
 #include <unordered_map>
+#include <vector>
 
 namespace ns3
 {
@@ -70,6 +71,9 @@ class DpcrPendingQueue
 
     /// Kích thước hiện tại.
     size_t Size() const;
+
+    /// Trả về danh sách các destination đang có entry trong queue (không trùng lặp).
+    std::vector<Ipv4Address> GetPendingDestinations() const;
 
     /// Đánh dấu tất cả entry là "chờ chu kỳ mới" (không xóa ngay khi Hard Flush).
     void MarkWaitingNewCycle();

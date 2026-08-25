@@ -25,36 +25,9 @@
 #include <fstream>
 #include <iostream>
 #include <iomanip>
-#include <map>
 #include <vector>
 
 using namespace ns3;
-
-// ---------------------------------------------------------------------------
-// Metrics trace helpers
-// ---------------------------------------------------------------------------
-using SendTimeMap = std::map<uint64_t, Time>;
-
-static void
-DpcrTxTrace(Ptr<ns3::dpcr::MetricsCollector> metrics,
-            std::shared_ptr<SendTimeMap>      times,
-            Ptr<const Packet>                 pkt)
-{
-    metrics->OnDataSent();
-    (*times)[pkt->GetUid()] = Simulator::Now();
-}
-
-static void
-DpcrRxTrace(Ptr<ns3::dpcr::MetricsCollector> metrics,
-            std::shared_ptr<SendTimeMap>      times,
-            Ptr<const Packet>                 pkt)
-{
-    auto it = times->find(pkt->GetUid());
-    Time st = (it != times->end()) ? it->second : Simulator::Now();
-    metrics->OnDataReceived(st);
-    if (it != times->end())
-        times->erase(it);
-}
 
 // ---------------------------------------------------------------------------
 // DpcrExample
@@ -84,7 +57,6 @@ class DpcrExample
     NetDeviceContainer     m_devices;
     Ipv4InterfaceContainer m_interfaces;
     Ptr<ns3::dpcr::MetricsCollector> m_metrics;
-    std::shared_ptr<SendTimeMap>     m_sendTimes;
 
     void CreateNodes();
     void CreateDevices();
@@ -95,8 +67,7 @@ class DpcrExample
 
 DpcrExample::DpcrExample()
 {
-    m_metrics   = CreateObject<ns3::dpcr::MetricsCollector>();
-    m_sendTimes = std::make_shared<SendTimeMap>();
+    m_metrics = CreateObject<ns3::dpcr::MetricsCollector>();
 }
 
 bool
@@ -263,16 +234,6 @@ DpcrExample::InstallApplications()
 
     NS_LOG_UNCOND("Traffic: node-" << srcIdx << " -> node-" << dstIdx
                   << " (" << dstAddr << ") every " << interval << "s");
-
-    // Hook metrics
-    Ptr<UdpEchoClient> udpClient = DynamicCast<UdpEchoClient>(clientApp.Get(0));
-    if (udpClient)
-    {
-        udpClient->TraceConnectWithoutContext(
-            "Tx", MakeBoundCallback(&DpcrTxTrace, m_metrics, m_sendTimes));
-        udpClient->TraceConnectWithoutContext(
-            "Rx", MakeBoundCallback(&DpcrRxTrace, m_metrics, m_sendTimes));
-    }
 }
 
 void
