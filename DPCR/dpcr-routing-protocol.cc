@@ -263,7 +263,7 @@ DpcrProtocol::RouteOutput(Ptr<Packet>          p,
     NS_LOG_INFO("RouteOutput: no route to " << dst << ", enqueuing and sending RREQ");
     if (p)
     {
-        PendingQueueEntry pqe(dst, p->Copy(), Simulator::Now());
+        PendingQueueEntry pqe(dst, p->Copy(), header, Ipv4RoutingProtocol::UnicastForwardCallback(), Simulator::Now());
         m_pendingQueue.Enqueue(pqe);
     }
     // Suppress duplicate RREQs for the same destination while one is in-flight
@@ -322,8 +322,28 @@ DpcrProtocol::RouteInput(Ptr<const Packet>              p,
                 break;
             }
         }
-        // Luu prevHop (= source trong IP header) de dung trong Local Repair
-        m_prevHopMap[dst] = header.GetSource();
+        // Luu prevHop = immediate upstream node (node ngay truoc vua forward goi nay den day).
+        // m_lastMacSender duoc cap nhat boi OnMacRx trace ngay truoc khi RouteInput duoc goi,
+        // nen no chua MAC address cua transmitter hop truoc.
+        // Resolve MAC → IP qua m_macToIpMap (duoc cap nhat tu ARP cache).
+        UpdateMacToIpMap();
+        auto macIt = m_macToIpMap.find(m_lastMacSender);
+        if (macIt != m_macToIpMap.end())
+        {
+            m_prevHopMap[dst] = macIt->second;
+            NS_LOG_DEBUG("RouteInput: prevHop for dst=" << dst
+                         << " resolved to " << macIt->second
+                         << " via MAC " << m_lastMacSender);
+        }
+        else
+        {
+            // Fallback: MAC chua co trong ARP map → dung header.GetSource()
+            // (chi dung cho 1-hop path hoac khi ARP chua resolve)
+            m_prevHopMap[dst] = header.GetSource();
+            NS_LOG_DEBUG("RouteInput: prevHop for dst=" << dst
+                         << " fallback to IP src=" << header.GetSource()
+                         << " (MAC " << m_lastMacSender << " not in ARP map)");
+        }
         ucb(route, p, header);
         return true;
     }
@@ -331,7 +351,7 @@ DpcrProtocol::RouteInput(Ptr<const Packet>              p,
     // No route — enqueue and trigger route discovery
     NS_LOG_INFO("RouteInput: no route to " << dst << ", enqueuing and sending RREQ");
     Ptr<Packet> copy = p->Copy();
-    PendingQueueEntry pqe(dst, copy, Simulator::Now());
+    PendingQueueEntry pqe(dst, copy, header, ucb, Simulator::Now());
     m_pendingQueue.Enqueue(pqe);
     if (m_pendingRreq.count(dst) == 0)
     {
@@ -979,6 +999,34 @@ DpcrProtocol::RecvRrep(Ptr<Packet> p, Ipv4Address sender)
             if (m_pendingQueue.Dequeue(rrepSrc, pqe))
             {
                 NS_LOG_INFO("RecvRrep: dequeued packet for " << rrepSrc);
+                if (pqe.payload)
+                {
+                    Ptr<Ipv4Route> route = Create<Ipv4Route>();
+                    route->SetDestination(rrepSrc);
+                    route->SetGateway(sender); // next hop vừa học được qua RREP
+                    route->SetSource(GetLocalAddress());
+                    if (m_ipv4)
+                        for (uint32_t i = 1; i < m_ipv4->GetNInterfaces(); ++i)
+                        { route->SetOutputDevice(m_ipv4->GetNetDevice(i)); break; }
+
+                    if (!pqe.ucb.IsNull())
+                    {
+                        // Intermediate node: forward qua IP layer với ucb gốc
+                        pqe.ucb(route, pqe.payload, pqe.ipHeader);
+                    }
+                    else
+                    {
+                        // Source node (từ RouteOutput): re-inject qua IP layer
+                        Ptr<Ipv4L3Protocol> l3 = m_ipv4->GetObject<Ipv4L3Protocol>();
+                        if (l3)
+                        {
+                            l3->Send(pqe.payload, GetLocalAddress(), rrepSrc,
+                                     pqe.ipHeader.GetProtocol(), nullptr);
+                        }
+                    }
+                    NS_LOG_INFO("RecvRrep: forwarded queued DATA to " << rrepSrc
+                                << " via " << sender);
+                }
             }
         }
         return;
@@ -1264,7 +1312,25 @@ DpcrProtocol::RecvLocalRrep(Ptr<Packet> p, Ipv4Address sender)
                         << " and forwarding via " << sender);
             if (pqe.payload)
             {
-                SendPacket(pqe.payload, sender, false);
+                Ptr<Ipv4Route> route = Create<Ipv4Route>();
+                route->SetDestination(dst);
+                route->SetGateway(sender);
+                route->SetSource(GetLocalAddress());
+                if (m_ipv4)
+                    for (uint32_t i = 1; i < m_ipv4->GetNInterfaces(); ++i)
+                    { route->SetOutputDevice(m_ipv4->GetNetDevice(i)); break; }
+
+                if (!pqe.ucb.IsNull())
+                {
+                    pqe.ucb(route, pqe.payload, pqe.ipHeader);
+                }
+                else
+                {
+                    Ptr<Ipv4L3Protocol> l3 = m_ipv4->GetObject<Ipv4L3Protocol>();
+                    if (l3)
+                        l3->Send(pqe.payload, GetLocalAddress(), dst,
+                                 pqe.ipHeader.GetProtocol(), nullptr);
+                }
             }
         }
         else
@@ -1594,6 +1660,15 @@ DpcrProtocol::RegisterMacCallback(Ptr<NetDevice> dev)
     {
         NS_LOG_INFO("RegisterMacCallback: connected DroppedMpdu trace on interface");
     }
+
+    // Đăng ký MacRx để track immediate sender MAC trước khi RouteInput được gọi
+    bool okRx = mac->TraceConnectWithoutContext(
+        "MacRx",
+        MakeCallback(&DpcrProtocol::OnMacRx, this));
+    if (!okRx)
+    {
+        NS_LOG_WARN("RegisterMacCallback: failed to connect MacRx trace source");
+    }
 }
 
 void
@@ -1601,6 +1676,16 @@ DpcrProtocol::OnMacDroppedMpdu(WifiMacDropReason /*reason*/, Ptr<const WifiMpdu>
 {
     // Adapter: forward to OnMacTxFailed (drop reason is not used by DPCR)
     OnMacTxFailed(mpdu);
+}
+
+void
+DpcrProtocol::OnMacRx(Ptr<const WifiMpdu> mpdu)
+{
+    if (!mpdu)
+        return;
+    // Addr2 trong 802.11 frame = MAC address của transmitter ngay trước (immediate sender).
+    // Lưu lại để RouteInput dùng populate m_prevHopMap đúng.
+    m_lastMacSender = mpdu->GetHeader().GetAddr2();
 }
 
 void

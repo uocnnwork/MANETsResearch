@@ -1,6 +1,8 @@
 #pragma once
 
 #include <ns3/ipv4-address.h>
+#include <ns3/ipv4-header.h>
+#include <ns3/ipv4-routing-protocol.h>
 #include <ns3/nstime.h>
 #include <ns3/packet.h>
 #include <ns3/ptr.h>
@@ -20,7 +22,9 @@ namespace dpcr
 struct PendingQueueEntry
 {
     Ipv4Address  destId;                 ///< Key cho ID-based Overwrite
-    Ptr<Packet>  payload;                ///< Dữ liệu đang chờ tuyến
+    Ptr<Packet>  payload;                ///< Dữ liệu đang chờ tuyến (không có IP header)
+    Ipv4Header   ipHeader;               ///< IP header gốc (chứa src, dst, protocol)
+    Ipv4RoutingProtocol::UnicastForwardCallback ucb; ///< Callback để forward qua IP layer
     Time         timestamp;              ///< Thời điểm enqueue (dùng cho LRU eviction)
     bool         waitingNewCycle{false}; ///< Được đánh dấu khi Hard Flush
     uint32_t     cycleRetryCount{0};     ///< So chu ky da thu gui lai ma van khong co route
@@ -28,6 +32,14 @@ struct PendingQueueEntry
     PendingQueueEntry() = default;
     PendingQueueEntry(Ipv4Address dest, Ptr<Packet> pkt, Time ts)
         : destId(dest), payload(pkt), timestamp(ts)
+    {
+    }
+    PendingQueueEntry(Ipv4Address dest,
+                      Ptr<Packet> pkt,
+                      const Ipv4Header& hdr,
+                      const Ipv4RoutingProtocol::UnicastForwardCallback& cb,
+                      Time ts)
+        : destId(dest), payload(pkt), ipHeader(hdr), ucb(cb), timestamp(ts)
     {
     }
 };

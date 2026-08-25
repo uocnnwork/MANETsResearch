@@ -60,6 +60,7 @@ build_exec(
     LIBRARIES_TO_LINK
         ${libcore}
         ${libnetwork}
+        ${libinternet}
     EXECUTABLE_DIRECTORY_PATH ${CMAKE_OUTPUT_DIRECTORY}/scratch/DPCR/test/
 )
 

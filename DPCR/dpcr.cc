@@ -239,7 +239,7 @@ DpcrExample::InstallApplications()
     const uint16_t port      = 9;
     const double   startTime = 0.5;   // sau T_setup = 170ms
     const uint32_t pktSize   = 64;    // bytes
-    const double   interval  = 5.0;   // 5s / goi
+    const double   interval  = 5;   // 5s / goi
 
     // ── UdpEchoServer tren tat ca node ──────────────────────────────────────
     UdpEchoServerHelper echoServer(port);

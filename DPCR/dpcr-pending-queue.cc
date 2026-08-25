@@ -30,13 +30,17 @@ DpcrPendingQueue::Enqueue(const PendingQueueEntry& entry)
     auto idxIt = m_index.find(key);
     if (idxIt != m_index.end())
     {
-        // ID-based Overwrite: ghi đè payload và timestamp, giữ nguyên cycleRetryCount
-        // (counter phai tich luy qua cac chu ky, khong reset khi co goi moi cung dest)
+        // ID-based Overwrite: ghi đè payload, ipHeader, ucb, timestamp.
+        // cycleRetryCount KHÔNG reset — vẫn tiếp tục đếm chu kỳ.
+        // ucb và ipHeader phải được cập nhật cùng payload để flush path
+        // (ucb.IsNull() check trong RecvRrep/RecvLocalRrep) luôn khớp với
+        // loại packet hiện tại (source-originated vs. forwarded).
         NS_LOG_DEBUG("DpcrPendingQueue: overwriting entry for dest " << entry.destId);
         idxIt->second->payload         = entry.payload;
+        idxIt->second->ipHeader        = entry.ipHeader;
+        idxIt->second->ucb             = entry.ucb;
         idxIt->second->timestamp       = entry.timestamp;
         idxIt->second->waitingNewCycle = entry.waitingNewCycle;
-        // cycleRetryCount KHONG reset — van tiep tuc dem chu ky
         return;
     }
 

@@ -274,6 +274,10 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     // MAC retry tracking: nextHop → retry_count
     std::map<Ipv4Address, uint32_t> m_macRetryCount;
 
+    // Last MAC-layer sender seen per interface index — cập nhật bởi OnMacRx trace.
+    // Dùng để populate m_prevHopMap với immediate upstream IP thay vì original source.
+    Mac48Address m_lastMacSender;
+
     // Destinations for which an RREQ is currently in-flight (to suppress duplicate RREQs)
     std::set<Ipv4Address> m_pendingRreq;
 
@@ -308,6 +312,10 @@ class DpcrProtocol : public Ipv4RoutingProtocol
 
     // Adapter: DroppedMpdu trace has signature (WifiMacDropReason, Ptr<const WifiMpdu>)
     void OnMacDroppedMpdu(WifiMacDropReason reason, Ptr<const WifiMpdu> mpdu);
+
+    // Adapter: MacRx trace — cập nhật MAC sender ngay trước khi RouteInput được gọi
+    // Signature: void(Ptr<const WifiMpdu>)
+    void OnMacRx(Ptr<const WifiMpdu> mpdu);
 
     // Rebuild MAC→IP map from ARP cache using known neighbors
     void UpdateMacToIpMap();
