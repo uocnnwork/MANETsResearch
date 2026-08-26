@@ -634,17 +634,9 @@ DpcrProtocol::RecvSetupGm(Ptr<Packet> p, Ipv4Address sender)
     // Neu goList(sender) co it nhat 1 GO ma minh chua biet → sender la NM cua minh
     if (m_shadowState.role == NodeRole::ORPHAN)
     {
-        // ORPHAN nhan duoc SETUP_GM tu sender → sender co the cuu minh
-        bool hasNewGo = false;
-        for (const Ipv4Address& go : senderGoList)
-        {
-            if (m_shadowState.goList.count(go) == 0)
-            {
-                hasNewGo = true;
-                break;
-            }
-        }
-        if (hasNewGo || !senderGoList.empty())
+        // ORPHAN nhan duoc SETUP_GM tu sender co GO → thoat orphan, len GM.
+        // Chi can sender mang bat ky GO nao (khong can phai GO moi chua biet).
+        if (!senderGoList.empty())
         {
             Simulator::Cancel(m_orphanBackoffEvent);
             m_shadowState.role = NodeRole::GM;
@@ -1418,9 +1410,13 @@ DpcrProtocol::RecvLocalRrep(Ptr<Packet> p, Ipv4Address sender)
             { route->SetOutputDevice(m_ipv4->GetNetDevice(i)); break; }
 
         if (!ucb.IsNull())
+        {
+            if (m_metrics) m_metrics->OnDataForwarded();
             ucb(route, payload, ipHdr);
+        }
         else
         {
+            // Source node: l3->Send → RouteOutput → OnDataOriginated (1 lần duy nhất)
             Ptr<Ipv4L3Protocol> l3 = m_ipv4->GetObject<Ipv4L3Protocol>();
             if (l3)
                 l3->Send(payload, GetLocalAddress(), dst,
@@ -1497,7 +1493,27 @@ DpcrProtocol::SendRerr(Ipv4Address dst, Ptr<Packet> piggybackPayload, uint8_t pr
     auto phIt = m_prevHopMap.find(dst);
     if (phIt == m_prevHopMap.end())
     {
-        NS_LOG_WARN("SendRerr: no upstream node known for dst=" << dst << ", dropping RERR");
+        // Không có upstream → node này là source gốc của packet.
+        // Intermediate node luôn có m_prevHopMap[dst] (điền tại RouteInput).
+        // Thay vì drop, re-enqueue payload và phát RREQ mới để tìm route khác.
+        NS_LOG_WARN("SendRerr: no upstream for dst=" << dst
+                    << " — treating self as source, re-enqueueing payload");
+        if (piggybackPayload)
+        {
+            Ipv4Header ipHdr;
+            ipHdr.SetProtocol(protocol);
+            ipHdr.SetSource(GetLocalAddress());
+            ipHdr.SetDestination(dst);
+
+            PendingQueueEntry pqe(dst,
+                                  piggybackPayload->Copy(),
+                                  ipHdr,
+                                  Ipv4RoutingProtocol::UnicastForwardCallback(),
+                                  Simulator::Now());
+            m_pendingQueue.Enqueue(pqe);
+        }
+        m_pendingRreq.erase(dst);
+        SendRreq(dst);
         return;
     }
     Ipv4Address upstream = phIt->second;
@@ -1862,7 +1878,19 @@ DpcrProtocol::RegisterMacCallback(Ptr<NetDevice> dev)
 void
 DpcrProtocol::OnMacDroppedMpdu(WifiMacDropReason /*reason*/, Ptr<const WifiMpdu> mpdu)
 {
-    // Adapter: forward to OnMacTxFailed (drop reason is not used by DPCR)
+    if (!mpdu)
+        return;
+
+    // Chỉ xét data frame — control/management frame drop (RREP, RERR, ACK...)
+    // không phản ánh link quality của data path và không nên trigger local repair.
+    const WifiMacHeader& hdr = mpdu->GetHeader();
+    if (!hdr.IsData() && !hdr.IsQosData())
+    {
+        NS_LOG_DEBUG("OnMacDroppedMpdu: ignoring non-data frame drop (type="
+                     << static_cast<int>(hdr.GetType()) << ")");
+        return;
+    }
+
     OnMacTxFailed(mpdu);
 }
 
