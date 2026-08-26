@@ -1088,9 +1088,10 @@ DpcrProtocol::RecvRrep(Ptr<Packet> p, Ipv4Address sender)
                     }
                     else
                     {
-                        // Source node (từ RouteOutput): re-inject qua IP layer
-                        if (m_metrics)
-                            m_metrics->OnDataOriginated(pqe.payload->GetUid());
+                        // Source node (từ RouteOutput): re-inject qua IP layer.
+                        // KHÔNG gọi OnDataOriginated ở đây — l3->Send sẽ trigger
+                        // RouteOutput lần hai (route đã có), RouteOutput sẽ gọi
+                        // OnDataOriginated đúng một lần với uid này.
                         Ptr<Ipv4L3Protocol> l3 = m_ipv4->GetObject<Ipv4L3Protocol>();
                         if (l3)
                         {
