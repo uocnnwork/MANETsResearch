@@ -23,17 +23,33 @@ set(DPCR_LIBS
     ${libapplications}
 )
 
-# ─── Main simulation executable ────────────────────────────────────────────
+# ─── Simulation executables ────────────────────────────────────────────────
+
+# Kich ban mang tinh: grid topology, node co dinh
 build_exec(
-    EXECNAME dpcr
+    EXECNAME dpcr-static
     EXECNAME_PREFIX scratch_DPCR_
     SOURCE_FILES
-        ${DPCR_BASE_DIR}/dpcr.cc
+        ${DPCR_BASE_DIR}/example/dpcr-static.cc
         ${DPCR_SOURCES}
     LIBRARIES_TO_LINK
         ${DPCR_LIBS}
     EXECUTABLE_DIRECTORY_PATH ${CMAKE_OUTPUT_DIRECTORY}/scratch/DPCR/
 )
+target_include_directories(scratch_DPCR_dpcr-static PRIVATE ${DPCR_BASE_DIR})
+
+# Kich ban mang dong: random waypoint mobility
+build_exec(
+    EXECNAME dpcr-mobility
+    EXECNAME_PREFIX scratch_DPCR_
+    SOURCE_FILES
+        ${DPCR_BASE_DIR}/example/dpcr-mobility.cc
+        ${DPCR_SOURCES}
+    LIBRARIES_TO_LINK
+        ${DPCR_LIBS}
+    EXECUTABLE_DIRECTORY_PATH ${CMAKE_OUTPUT_DIRECTORY}/scratch/DPCR/
+)
+target_include_directories(scratch_DPCR_dpcr-mobility PRIVATE ${DPCR_BASE_DIR})
 
 # ─── Test executables ──────────────────────────────────────────────────────
 
