@@ -78,8 +78,9 @@ class DpcrPendingQueue
     /// Đánh dấu tất cả entry là "chờ chu kỳ mới" (không xóa ngay khi Hard Flush).
     void MarkWaitingNewCycle();
     /// Tang cycleRetryCount cho tat ca entry dang waitingNewCycle.
-    /// Xoa entry co cycleRetryCount >= maxRetry. Tra ve so entry bi xoa.
-    size_t PruneExpiredEntries(uint32_t maxRetry = 3);
+    /// Xoa entry co cycleRetryCount >= maxRetry.
+    /// Tra ve danh sach uid cua cac payload bi xoa (de caller goi OnDataDropped).
+    std::vector<uint64_t> PruneExpiredEntries(uint32_t maxRetry = 3);
 
   private:
     size_t m_maxSize;

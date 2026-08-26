@@ -34,6 +34,11 @@ class MetricsCollector : public Object
 
     // ─── Ghi nhận sự kiện ────────────────────────────────────────────────
 
+    /// Ghi nhận thời điểm packet được enqueue lần đầu tại source node.
+    /// Chỉ ghi nếu uid chưa có trong sendTimes (không ghi đè — tránh reset
+    /// timestamp khi packet bị re-enqueue sau RERR).
+    void OnDataEnqueued(uint64_t uid, Time sendTime);
+
     /// Source node chuẩn bị forward packet xuống IP layer lần đầu.
     /// uid dùng để ghép cặp với OnDataDelivered để tính E2E delay.
     void OnDataOriginated(uint64_t uid);
@@ -44,6 +49,10 @@ class MetricsCollector : public Object
 
     /// Intermediate hop forward packet (không phải src, không phải dst).
     void OnDataForwarded();
+
+    /// Xóa sendTime entry khi packet bị drop (MAC failure, queue prune...).
+    /// Tránh memory leak trong m_sendTimes.
+    void OnDataDropped(uint64_t uid);
 
     void OnRreqSent();
     void OnControlBytesSent(uint32_t bytes);

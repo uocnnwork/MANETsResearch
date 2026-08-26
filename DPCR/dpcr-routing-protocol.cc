@@ -267,6 +267,11 @@ DpcrProtocol::RouteOutput(Ptr<Packet>          p,
     NS_LOG_INFO("RouteOutput: no route to " << dst << ", enqueuing and sending RREQ");
     if (p)
     {
+        // Ghi sendTime ngay tại đây — đây là thời điểm thực sự packet được gửi bởi app.
+        // OnDataOriginated sẽ được gọi sau khi RREP về và RouteOutput tìm thấy route,
+        // lúc đó timestamp đã có sẵn → E2E delay = T_delivered - T_enqueued (đúng).
+        if (m_metrics)
+            m_metrics->OnDataEnqueued(p->GetUid(), Simulator::Now());
         PendingQueueEntry pqe(dst, p->Copy(), header, Ipv4RoutingProtocol::UnicastForwardCallback(), Simulator::Now());
         m_pendingQueue.Enqueue(pqe);
     }
@@ -1277,6 +1282,7 @@ DpcrProtocol::StartLocalRepair(Ipv4Address dst, const PendingQueueEntry& pqe,
     pkt->AddHeader(ext);
     pkt->AddHeader(hdr);
     SendPacket(pkt, Ipv4Address("255.255.255.255"), true);
+    if (m_metrics) m_metrics->OnRreqSent();
     NS_LOG_INFO("StartLocalRepair: sent LOCAL_RREQ for dst=" << dst
                 << " rreqId=" << m_rreqIdSeq);
 
@@ -1666,11 +1672,14 @@ DpcrProtocol::DoHardFlush()
     // Danh dau pending packets cho chu ky moi va tang cycleRetryCount.
     // Entry nao da thu >= 3 chu ky ma van khong co route → xoa (coi node mat mang).
     m_pendingQueue.MarkWaitingNewCycle();
-    size_t pruned = m_pendingQueue.PruneExpiredEntries(3);
-    if (pruned > 0)
+    auto droppedUids = m_pendingQueue.PruneExpiredEntries(3);
+    if (!droppedUids.empty())
     {
-        NS_LOG_INFO("DoHardFlush: pruned " << pruned
+        NS_LOG_INFO("DoHardFlush: pruned " << droppedUids.size()
                     << " pending entries after max cycle retries");
+        if (m_metrics)
+            for (uint64_t uid : droppedUids)
+                m_metrics->OnDataDropped(uid);
     }
 
     // Advance cycle counter (metrics ghi nhan sau khi flush that su trong ComputeNM)
@@ -1730,12 +1739,10 @@ DpcrProtocol::SendPacket(Ptr<Packet> p, Ipv4Address dst, bool broadcast)
         NS_LOG_WARN("DpcrProtocol::SendPacket: no socket available");
         return;
     }
-    if (m_metrics)
-    {
-        m_metrics->OnControlBytesSent(p->GetSize());
-    }
     if (broadcast)
     {
+        if (m_metrics)
+            m_metrics->OnControlBytesSent(p->GetSize() + 8 + 20); // UDP(8) + IP(20)
         m_socket->SendTo(p, 0, InetSocketAddress(Ipv4Address("255.255.255.255"), DPCR_PORT));
     }
     else
@@ -1768,12 +1775,18 @@ DpcrProtocol::SendPacket(Ptr<Packet> p, Ipv4Address dst, bool broadcast)
             ipHdr.SetTtl(64);
             ipHdr.SetPayloadSize(pkt->GetSize());
 
+            // Đo sau khi thêm đủ UDP + IP header
+            if (m_metrics)
+                m_metrics->OnControlBytesSent(pkt->GetSize() + 20); // pkt đã có UDP(8), thêm IP(20)
+
             // SendWithHeader bypass routing stack, gọi thẳng SendRealOut
             l3->SendWithHeader(pkt, ipHdr, route);
         }
         else
         {
             // Fallback nếu l3 chưa sẵn sàng
+            if (m_metrics)
+                m_metrics->OnControlBytesSent(p->GetSize() + 8 + 20);
             m_socket->SendTo(p, 0, InetSocketAddress(dst, DPCR_PORT));
         }
     }

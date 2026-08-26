@@ -26,10 +26,28 @@ MetricsCollector::GetTypeId()
 // ─── Event handlers ──────────────────────────────────────────────────────────
 
 void
+MetricsCollector::OnDataEnqueued(uint64_t uid, Time sendTime)
+{
+    // Chỉ ghi lần đầu — không ghi đè nếu uid đã có.
+    // Tránh reset timestamp khi packet bị re-enqueue sau RERR/local repair.
+    if (m_sendTimes.find(uid) == m_sendTimes.end())
+    {
+        m_sendTimes[uid] = sendTime;
+        NS_LOG_DEBUG("MetricsCollector: enqueued uid=" << uid
+                     << " at t=" << sendTime.GetMilliSeconds() << "ms");
+    }
+}
+
+void
 MetricsCollector::OnDataOriginated(uint64_t uid)
 {
     ++m_metrics.dataOriginated;
-    m_sendTimes[uid] = Simulator::Now();
+    // sendTime đã được ghi bởi OnDataEnqueued khi packet lần đầu bị enqueue.
+    // Nếu chưa có (packet có route ngay từ đầu, không qua queue) thì ghi tại đây.
+    if (m_sendTimes.find(uid) == m_sendTimes.end())
+    {
+        m_sendTimes[uid] = Simulator::Now();
+    }
 }
 
 void
@@ -53,6 +71,17 @@ void
 MetricsCollector::OnDataForwarded()
 {
     ++m_metrics.dataForwarded;
+}
+
+void
+MetricsCollector::OnDataDropped(uint64_t uid)
+{
+    auto it = m_sendTimes.find(uid);
+    if (it != m_sendTimes.end())
+    {
+        m_sendTimes.erase(it);
+        NS_LOG_DEBUG("MetricsCollector: dropped uid=" << uid << " — sendTime entry removed");
+    }
 }
 
 void

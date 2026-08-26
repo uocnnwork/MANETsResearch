@@ -199,34 +199,42 @@ DpcrGridExample::InstallInternetStack()
 void
 DpcrGridExample::InstallApplications()
 {
-    const uint16_t port = 9;
+    const uint16_t port      = 9;
     const double   startTime = 0.5; // sau T_setup xong (~170ms)
 
-    // UdpEchoServer tren tat ca node
-    UdpEchoServerHelper echoServer(port);
-    ApplicationContainer allServers = echoServer.Install(m_nodes);
-    allServers.Start(Seconds(0.0));
-    allServers.Stop(Seconds(m_totalTime));
-
-    // src = node-0 (goc trai-tren), dst = node cuoi (goc phai-duoi)
+    // PacketSink tren dst node — nhan goi, khong reply
     uint32_t    srcIdx  = 0;
     uint32_t    dstIdx  = m_nodes.GetN() - 1;
     Ipv4Address dstAddr = m_interfaces.GetAddress(dstIdx);
 
-    UdpEchoClientHelper echoClient(dstAddr, port);
-    echoClient.SetAttribute("MaxPackets", UintegerValue(1000000));
-    echoClient.SetAttribute("Interval",   TimeValue(Seconds(m_interval)));
-    echoClient.SetAttribute("PacketSize", UintegerValue(m_pktSize));
+    PacketSinkHelper sink("ns3::UdpSocketFactory",
+                          InetSocketAddress(Ipv4Address::GetAny(), port));
+    ApplicationContainer sinkApp = sink.Install(m_nodes.Get(dstIdx));
+    sinkApp.Start(Seconds(0.0));
+    sinkApp.Stop(Seconds(m_totalTime));
 
-    ApplicationContainer clientApp = echoClient.Install(m_nodes.Get(srcIdx));
-    clientApp.Start(Seconds(startTime));
-    clientApp.Stop(Seconds(m_totalTime));
+    // OnOffApplication tren src node — gui lien tuc voi toc do co dinh
+    // DataRate = pktSize * 8 / interval (bits/s) de xap xi 1 goi moi interval(s)
+    double      dataRateBps = (m_pktSize * 8.0) / m_interval;
+    std::string dataRateStr = std::to_string(static_cast<uint64_t>(dataRateBps)) + "bps";
+
+    OnOffHelper onoff("ns3::UdpSocketFactory",
+                      InetSocketAddress(dstAddr, port));
+    onoff.SetAttribute("DataRate",       StringValue(dataRateStr));
+    onoff.SetAttribute("PacketSize",     UintegerValue(m_pktSize));
+    onoff.SetAttribute("OnTime",         StringValue("ns3::ConstantRandomVariable[Constant=1]"));
+    onoff.SetAttribute("OffTime",        StringValue("ns3::ConstantRandomVariable[Constant=0]"));
+
+    ApplicationContainer srcApp = onoff.Install(m_nodes.Get(srcIdx));
+    srcApp.Start(Seconds(startTime));
+    srcApp.Stop(Seconds(m_totalTime));
 
     NS_LOG_UNCOND("Traffic: node-" << srcIdx
-                  << " (10.0.0." << (srcIdx+1) << ")"
+                  << " (10.0.0." << (srcIdx + 1) << ")"
                   << " -> node-" << dstIdx
                   << " (" << dstAddr << ")"
-                  << " every " << m_interval << "s");
+                  << " pktSize=" << m_pktSize << "B"
+                  << " interval~" << m_interval << "s (one-way)");
 }
 
 void

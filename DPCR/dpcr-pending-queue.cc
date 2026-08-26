@@ -113,10 +113,10 @@ DpcrPendingQueue::MarkWaitingNewCycle()
     }
 }
 
-size_t
+std::vector<uint64_t>
 DpcrPendingQueue::PruneExpiredEntries(uint32_t maxRetry)
 {
-    size_t removed = 0;
+    std::vector<uint64_t> droppedUids;
     auto it = m_queue.begin();
     while (it != m_queue.end())
     {
@@ -126,15 +126,16 @@ DpcrPendingQueue::PruneExpiredEntries(uint32_t maxRetry)
             if (it->cycleRetryCount >= maxRetry)
             {
                 // Da thu gui lai du so chu ky ma van khong co route → xoa
+                if (it->payload)
+                    droppedUids.push_back(it->payload->GetUid());
                 m_index.erase(AddrKey(it->destId));
                 it = m_queue.erase(it);
-                ++removed;
                 continue;
             }
         }
         ++it;
     }
-    return removed;
+    return droppedUids;
 }
 
 } // namespace dpcr

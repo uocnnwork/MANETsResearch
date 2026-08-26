@@ -204,36 +204,41 @@ DpcrExample::InstallInternetStack()
 void
 DpcrExample::InstallApplications()
 {
-    // 1 src co dinh (node-0) gui den 1 dst co dinh (node cuoi), 1 goi moi 5s.
-    // Tat ca node deu cai server de nhan goi.
-
     const uint16_t port      = 9;
-    const double   startTime = 0.5;   // sau T_setup = 170ms
-    const uint32_t pktSize   = 64;    // bytes
-    const double   interval  = 5;   // 5s / goi
+    const double   startTime = 0.5;  // sau T_setup = 170ms
+    const uint32_t pktSize   = 64;   // bytes
+    const double   interval  = 5.0;  // ~1 goi moi 5s
 
-    // ── UdpEchoServer tren tat ca node ──────────────────────────────────────
-    UdpEchoServerHelper echoServer(port);
-    ApplicationContainer allServers = echoServer.Install(m_nodes);
-    allServers.Start(Seconds(0.0));
-    allServers.Stop(Seconds(m_totalTime));
-
-    // ── UdpEchoClient: node-0 -> node cuoi ──────────────────────────────────
+    // PacketSink tren dst node — nhan goi, khong reply
     uint32_t    srcIdx  = 0;
     uint32_t    dstIdx  = m_size - 1;
     Ipv4Address dstAddr = m_interfaces.GetAddress(dstIdx);
 
-    UdpEchoClientHelper echoClient(dstAddr, port);
-    echoClient.SetAttribute("MaxPackets", UintegerValue(1000000));
-    echoClient.SetAttribute("Interval",   TimeValue(Seconds(interval)));
-    echoClient.SetAttribute("PacketSize", UintegerValue(pktSize));
+    PacketSinkHelper sink("ns3::UdpSocketFactory",
+                          InetSocketAddress(Ipv4Address::GetAny(), port));
+    ApplicationContainer sinkApp = sink.Install(m_nodes.Get(dstIdx));
+    sinkApp.Start(Seconds(0.0));
+    sinkApp.Stop(Seconds(m_totalTime));
 
-    ApplicationContainer clientApp = echoClient.Install(m_nodes.Get(srcIdx));
-    clientApp.Start(Seconds(startTime));
-    clientApp.Stop(Seconds(m_totalTime));
+    // OnOffApplication tren src — gui lien tuc, ~1 goi moi interval(s)
+    double      dataRateBps = (pktSize * 8.0) / interval;
+    std::string dataRateStr = std::to_string(static_cast<uint64_t>(dataRateBps)) + "bps";
+
+    OnOffHelper onoff("ns3::UdpSocketFactory",
+                      InetSocketAddress(dstAddr, port));
+    onoff.SetAttribute("DataRate",   StringValue(dataRateStr));
+    onoff.SetAttribute("PacketSize", UintegerValue(pktSize));
+    onoff.SetAttribute("OnTime",     StringValue("ns3::ConstantRandomVariable[Constant=1]"));
+    onoff.SetAttribute("OffTime",    StringValue("ns3::ConstantRandomVariable[Constant=0]"));
+
+    ApplicationContainer srcApp = onoff.Install(m_nodes.Get(srcIdx));
+    srcApp.Start(Seconds(startTime));
+    srcApp.Stop(Seconds(m_totalTime));
 
     NS_LOG_UNCOND("Traffic: node-" << srcIdx << " -> node-" << dstIdx
-                  << " (" << dstAddr << ") every " << interval << "s");
+                  << " (" << dstAddr << ")"
+                  << " pktSize=" << pktSize << "B"
+                  << " interval~" << interval << "s (one-way)");
 }
 
 void
