@@ -23,6 +23,12 @@ namespace ns3
 namespace dpcr
 {
 
+// Hop-count ceiling cho RREQ và RREP forwarding.
+// uint8_t max = 255; giới hạn thực tế ở 32 để ngăn wrap-around và
+// phát hiện sớm routing loop trước khi IP TTL can thiệp.
+// Giá trị 32 đủ cho mạng MANET 100 node với diameter thực tế < 20 hop.
+static constexpr uint8_t DPCR_MAX_HOP_COUNT = 32;
+
 // ─── RreqCache ───────────────────────────────────────────────────────────────
 
 RreqCache::RreqCache(size_t maxSize)
@@ -167,7 +173,6 @@ DpcrProtocol::GetTypeId()
 
 DpcrProtocol::DpcrProtocol()
     : m_rreqCache(64),
-      m_setupTimer(Timer::CANCEL_ON_DESTROY),
       m_hardFlushTimer(Timer::CANCEL_ON_DESTROY)
 {
 }
@@ -188,7 +193,6 @@ DpcrProtocol::DoDispose()
     m_ipv4    = nullptr;
     m_metrics = nullptr;
     m_rng     = nullptr;
-    m_setupTimer.Cancel();
     m_hardFlushTimer.Cancel();
     Simulator::Cancel(m_orphanBackoffEvent);
     Ipv4RoutingProtocol::DoDispose();
@@ -267,12 +271,43 @@ DpcrProtocol::RouteOutput(Ptr<Packet>          p,
     NS_LOG_INFO("RouteOutput: no route to " << dst << ", enqueuing and sending RREQ");
     if (p)
     {
-        // Ghi sendTime ngay tại đây — đây là thời điểm thực sự packet được gửi bởi app.
-        // OnDataOriginated sẽ được gọi sau khi RREP về và RouteOutput tìm thấy route,
-        // lúc đó timestamp đã có sẵn → E2E delay = T_delivered - T_enqueued (đúng).
+        // ID-based Overwrite: xử lý eviction TRƯỚC khi gọi OnDataEnqueued.
+        // Thứ tự đúng: Drop gói cũ → rồi mới đếm gói mới vào dataOriginated.
+        // Nếu làm ngược lại (Enqueue trước, Drop sau), dataOriginated bị inflate:
+        // gói bị overwrite chưa bao giờ được attempt forward cũng bị đếm,
+        // khiến PDR bị underestimate khi traffic rate > RREQ round-trip time.
+        //
+        // Quan trọng: kế thừa cycleRetryCount từ gói cũ sang gói mới.
+        // Nếu không, mỗi lần app gửi gói mới đến dst không reachable sẽ reset
+        // về 0 → PruneExpiredEntries không bao giờ xóa được entry → memory leak.
+        uint32_t prevCycleRetryCount = 0;
+        if (m_pendingQueue.Contains(dst))
+        {
+            PendingQueueEntry evicted;
+            if (m_pendingQueue.Dequeue(dst, evicted))
+            {
+                prevCycleRetryCount = evicted.cycleRetryCount; // kế thừa bộ đếm
+                if (evicted.payload && m_metrics)
+                {
+                    if (evicted.payload->GetUid() != p->GetUid())
+                    {
+                        m_metrics->OnDataDropped(evicted.payload->GetUid());
+                        NS_LOG_DEBUG("RouteOutput: overwrite-drop uid=" << evicted.payload->GetUid()
+                                     << " for dst=" << dst
+                                     << " replaced by uid=" << p->GetUid()
+                                     << " cycleRetry=" << prevCycleRetryCount);
+                    }
+                }
+            }
+        }
+
+        // Ghi sendTime sau khi eviction xong — đây là thời điểm thực sự packet
+        // được ghi nhận là "originated". E2E delay = T_delivered - T_enqueued.
         if (m_metrics)
             m_metrics->OnDataEnqueued(p->GetUid(), Simulator::Now());
+
         PendingQueueEntry pqe(dst, p->Copy(), header, Ipv4RoutingProtocol::UnicastForwardCallback(), Simulator::Now());
+        pqe.cycleRetryCount = prevCycleRetryCount; // kế thừa từ gói bị overwrite
         m_pendingQueue.Enqueue(pqe);
     }
     // Suppress duplicate RREQs for the same destination while one is in-flight
@@ -982,6 +1017,16 @@ DpcrProtocol::RecvRreq(Ptr<Packet> p, Ipv4Address sender)
     }
 
     // 6. Req 6.3 / 6.4: Forward RREQ với hop count tăng thêm 1
+    // Guard: drop nếu hopCount đã đạt ceiling — ngăn uint8_t wrap-around (255+1=0)
+    // và dừng sớm khi routing loop tạo ra chuỗi forward vô tận.
+    if (ext.hopCount >= DPCR_MAX_HOP_COUNT)
+    {
+        NS_LOG_WARN("RecvRreq: hop limit reached (" << static_cast<int>(ext.hopCount)
+                    << "), dropping RREQ rreqId=" << ext.rreqId
+                    << " src=" << srcAddr);
+        return;
+    }
+
     RreqExtHeader fwdExt;
     fwdExt.rreqId   = ext.rreqId;
     fwdExt.hopCount = ext.hopCount + 1;
@@ -1048,13 +1093,15 @@ DpcrProtocol::RecvRrep(Ptr<Packet> p, Ipv4Address sender)
     // 2. Are we the final RREP destination (= original RREQ source)?
     if (hdr.GetTargetId() == myId)
     {
-        // Install route to the node we originally wanted to reach
+        // Install route to the node we originally wanted to reach.
+        // ext.hopCount = số hop từ rrepSrc đến penultimate node.
+        // Khoảng cách thực tế tại final dest = ext.hopCount + 1.
         RoutingTableEntry entry(rrepSrc, sender, ext.hopCount + 1);
         m_routingTable.AddEntry(entry);
 
         NS_LOG_INFO("RecvRrep: route to " << rrepSrc
                     << " via " << sender
-                    << " hops=" << static_cast<int>(ext.hopCount));
+                    << " hops=" << static_cast<int>(ext.hopCount + 1));
 
         // Clear the in-flight RREQ suppression for this destination
         m_pendingRreq.erase(rrepSrc);
@@ -1125,6 +1172,17 @@ DpcrProtocol::RecvRrep(Ptr<Packet> p, Ipv4Address sender)
                     << " hops=" << static_cast<int>(ext.hopCount + 1));
 
         // Forward RREP về src với hopCount+1
+        // Guard: drop nếu hopCount đã đạt ceiling — cùng lý do như RREQ.
+        // RREP không có cache dedup nên đây là cơ chế duy nhất ngăn bounce
+        // khi routing table tạo cycle trên reverse path.
+        if (ext.hopCount >= DPCR_MAX_HOP_COUNT)
+        {
+            NS_LOG_WARN("RecvRrep: hop limit reached (" << static_cast<int>(ext.hopCount)
+                        << "), dropping RREP src=" << rrepSrc
+                        << " dst=" << rrepDst);
+            return;
+        }
+
         RrepExtHeader fwdExt;
         fwdExt.hopCount = ext.hopCount + 1;
 
@@ -1223,9 +1281,17 @@ DpcrProtocol::StartLocalRepair(Ipv4Address dst, const PendingQueueEntry& pqe,
                     l3->Send(pqe.payload, GetLocalAddress(), dst,
                              pqe.ipHeader.GetProtocol(), nullptr);
             }
+            // Chi dem success khi co payload thuc su duoc deliver —
+            // StartLocalRepair co the duoc goi voi pqe rong (no pending packet)
+            // tu OnMacRetryExceeded; trong truong hop do khong co gi duoc repair.
+            if (m_metrics)
+                m_metrics->OnLocalRepairSuccess();
         }
-        if (m_metrics)
-            m_metrics->OnLocalRepairSuccess();
+        else
+        {
+            NS_LOG_DEBUG("StartLocalRepair: dst=" << dst
+                         << " is neighbor but no payload — skipping metrics");
+        }
         return;
     }
 
@@ -1233,6 +1299,7 @@ DpcrProtocol::StartLocalRepair(Ipv4Address dst, const PendingQueueEntry& pqe,
     //   NM(X) = nmSet  (GM bien gioi)
     //   NO(X) = goList (cac GO quan ly X neu la GM)
     //   + gmMembers    (cac GM X quan ly neu la GO)
+    //   + neighbors    (fallback cho ORPHAN — nmSet va goList deu rong)
     size_t vLocalSize = 0;
     for (const Ipv4Address& nb : m_clusterState.nmSet)
         if (nb != failedHop && nb != prevHop) ++vLocalSize;
@@ -1241,6 +1308,13 @@ DpcrProtocol::StartLocalRepair(Ipv4Address dst, const PendingQueueEntry& pqe,
     if (m_clusterState.role == NodeRole::GO)
     {
         for (const Ipv4Address& nb : m_clusterState.gmMembers)
+            if (nb != failedHop && nb != prevHop) ++vLocalSize;
+    }
+    // ORPHAN: nmSet va goList deu rong → fallback sang neighbors de co co hoi repair.
+    // Neu khong co neighbors (truly isolated), vLocalSize van = 0 → RERR nhu cu.
+    if (m_clusterState.role == NodeRole::ORPHAN)
+    {
+        for (const Ipv4Address& nb : m_clusterState.neighbors)
             if (nb != failedHop && nb != prevHop) ++vLocalSize;
     }
 
@@ -1253,9 +1327,28 @@ DpcrProtocol::StartLocalRepair(Ipv4Address dst, const PendingQueueEntry& pqe,
     if (vLocalSize == 0)
     {
         NS_LOG_INFO("StartLocalRepair: V_local empty — sending RERR immediately");
-        if (m_metrics) m_metrics->OnLocalRepairFailed();
+        // Chi dem failed khi co payload thuc su can duoc repair.
+        if (m_metrics && pqe.payload) m_metrics->OnLocalRepairFailed();
         SendRerr(dst, pqe.payload, pqe.ipHeader.GetProtocol());
         return;
+    }
+
+    // Huy timer cu neu co — phai thuc hien TRUOC khi overwrite state
+    auto timerIt = m_localRepairTimers.find(dst);
+    if (timerIt != m_localRepairTimers.end())
+        Simulator::Cancel(timerIt->second);
+
+    // Neu da co repair dang chay cho cung dst, payload cu se bi ghi de.
+    // Notify metrics truoc khi mat payload: OnDataDropped() don sendTimes va
+    // originatedUids, tranh leak va overcount dataOriginated.
+    auto stateIt = m_localRepairState.find(dst);
+    if (stateIt != m_localRepairState.end() && stateIt->second.payload)
+    {
+        if (m_metrics)
+            m_metrics->OnDataDropped(stateIt->second.payload->GetUid());
+        NS_LOG_WARN("StartLocalRepair: overwriting in-flight repair for dst=" << dst
+                    << " uid=" << stateIt->second.payload->GetUid()
+                    << " — old payload dropped");
     }
 
     // Luu repair state — giữ đủ ipHeader và ucb để flush đúng sau recovery
@@ -1265,11 +1358,6 @@ DpcrProtocol::StartLocalRepair(Ipv4Address dst, const PendingQueueEntry& pqe,
     lrs.ucb       = pqe.ucb;
     lrs.failedHop = failedHop;
     m_localRepairState[dst] = lrs;
-
-    // Huy timer cu neu co
-    auto timerIt = m_localRepairTimers.find(dst);
-    if (timerIt != m_localRepairTimers.end())
-        Simulator::Cancel(timerIt->second);
 
     // Gui LOCAL_RREQ broadcast (TTL=1 — RecvLocalRreq khong re-forward)
     ++m_rreqIdSeq;
@@ -1478,8 +1566,9 @@ DpcrProtocol::LocalRepairTimeout(Ipv4Address dst, Ipv4Address failedHop)
     NS_LOG_WARN("LocalRepairTimeout: local repair failed for dst=" << dst
                 << " failedHop=" << failedHop);
 
-    // Record failure metric
-    if (m_metrics)
+    // Record failure metric — chi khi co payload thuc su.
+    // LocalRepairTimeout co the fire cho pqe rong (no pending packet).
+    if (m_metrics && payload)
     {
         m_metrics->OnLocalRepairFailed();
     }
@@ -1574,8 +1663,25 @@ DpcrProtocol::RecvRerr(Ptr<Packet> p, Ipv4Address sender)
                 << " dst=" << dst
                 << " payloadBytes=" << pkt->GetSize());
 
-    // Xóa route hỏng đến dst
-    m_routingTable.DeleteEntry(dst);
+    // Xóa tất cả route đi qua failedHop — không chỉ route đến dst.
+    // Nguyên nhân RERR là link đến failedHop bị đứt; mọi route dùng cùng
+    // next hop đó đều stale và sẽ gây silent drop nếu không xóa ngay.
+    // Lookup failedHop từ routing table trước khi xóa entry đó.
+    // So sánh: OnMacRetryExceeded() gọi DeleteEntriesVia(nextHop) — đây cũng
+    // phải làm tương tự để nhất quán.
+    RoutingTableEntry failedEntry;
+    if (m_routingTable.LookupRoute(dst, failedEntry))
+    {
+        Ipv4Address failedHop = failedEntry.nextHopId;
+        NS_LOG_INFO("RecvRerr: deleting all routes via failedHop=" << failedHop
+                    << " (triggered by unreachable dst=" << dst << ")");
+        m_routingTable.DeleteEntriesVia(failedHop);
+    }
+    else
+    {
+        // Route đến dst đã bị xóa trước đó (ví dụ: Hard Flush) — xóa phòng thủ.
+        m_routingTable.DeleteEntry(dst);
+    }
 
     // Kiểm tra xem node này có phải là src gốc (người khởi tạo DATA) không.
     // Nếu có upstream → forward RERR tiếp về upstream.
@@ -1594,6 +1700,13 @@ DpcrProtocol::RecvRerr(Ptr<Packet> p, Ipv4Address sender)
         SendPacket(fwdPkt, upstream, false);
         NS_LOG_INFO("RecvRerr: forwarding RERR toward upstream=" << upstream
                     << " for dst=" << dst);
+
+        // Xoa entry sau khi forward — upstream da duoc thong bao, entry nay
+        // khong con valid. Neu co packet moi cho dst sau nay, RouteInput()
+        // se cap nhat lai m_prevHopMap[dst] voi upstream moi dung.
+        // Giu lai entry cu co the khien SendRerr() forward RERR sai huong
+        // neu route moi fail truoc khi RouteInput() duoc goi.
+        m_prevHopMap.erase(dst);
     }
     else
     {
@@ -1662,12 +1775,27 @@ DpcrProtocol::DoHardFlush()
                 << " node=" << GetLocalAddress()
                 << " — main state kept, shadow reset for new cycle");
 
+    // Cancel orphan backoff timer neu dang chay — neu de chay qua Hard Flush,
+    // OrphanBackoffExpired() se ghi de shadow.role = GO sau khi shadow da duoc
+    // reset va StartClusterSetup() da gan role moi, gay ra state corruption.
+    Simulator::Cancel(m_orphanBackoffEvent);
+
     // Reset shadow buffer để thu thập thông tin cụm mới trong T_setup
     m_shadowState.Reset();
 
     // Xoa RREQ cache va in-flight set — cac entry cu ky truoc la stale
     m_rreqCache.Clear();
     m_pendingRreq.clear();
+
+    // Xoa prevHop map — moi entry deu stale sau Hard Flush vi routing table
+    // se bi flush trong ComputeNM(). Giu lai cac entry nay co the khien
+    // SendRerr() forward RERR ve upstream sai (upstream da thay doi chu ky moi).
+    m_prevHopMap.clear();
+
+    // Reset MAC retry counters — topology co the thay doi hoan toan sau flush
+    // (dac biet trong mobility). Giu lai counter cu khien node moi vao vung phu
+    // bi escalate local repair ngay sau 1 fail thay vi kMax fail.
+    m_macRetryCount.clear();
 
     // Danh dau pending packets cho chu ky moi va tang cycleRetryCount.
     // Entry nao da thu >= 3 chu ky ma van khong co route → xoa (coi node mat mang).
@@ -1701,10 +1829,15 @@ Ipv4Address
 DpcrProtocol::GetLocalAddress() const
 {
     if (!m_ipv4)
+    {
+        NS_LOG_WARN("GetLocalAddress: m_ipv4 is null — returning 0.0.0.0");
         return Ipv4Address::GetAny();
+    }
     // Return address of interface 1 (loopback is index 0)
     if (m_ipv4->GetNInterfaces() > 1)
         return m_ipv4->GetAddress(1, 0).GetLocal();
+    NS_LOG_WARN("GetLocalAddress: no data interface yet (NInterfaces="
+                << m_ipv4->GetNInterfaces() << ") — returning 0.0.0.0");
     return Ipv4Address::GetAny();
 }
 
@@ -1718,9 +1851,21 @@ DpcrProtocol::GetNodeId() const
 Ipv4Address
 DpcrProtocol::NodeIdToAddr(uint16_t id) const
 {
-    // IPs are allocated from 10.0.0.0/8; the upper 16 bits are 10.0 = 0x0A00.
-    // So Ipv4Address = 0x0A000000 | (uint32_t)id
-    // This correctly reconstructs 10.0.0.1 from id=1, 10.0.0.2 from id=2, etc.
+    // Derive subnet prefix from this node's own address + mask, rather than
+    // hardcoding 0x0A000000 (10.0.0.0/8).  Hardcoding breaks any subnet whose
+    // upper 16 bits differ from 10.0.x.x (e.g. 10.1.0.0/16 would reconstruct
+    // 10.0.0.x instead of 10.1.0.x).
+    //
+    // Strategy: read interface-1 address and mask, compute network base, then
+    // OR in the 16-bit id supplied by the caller.  This is consistent with
+    // GetNodeId() which strips exactly the lower 16 bits of the local address.
+    if (m_ipv4 && m_ipv4->GetNInterfaces() > 1)
+    {
+        Ipv4InterfaceAddress iface = m_ipv4->GetAddress(1, 0);
+        uint32_t base = iface.GetLocal().Get() & iface.GetMask().Get();
+        return Ipv4Address(base | static_cast<uint32_t>(id));
+    }
+    // Fallback (should not be reached in normal operation): keep legacy behaviour.
     return Ipv4Address(static_cast<uint32_t>(0x0A000000u | static_cast<uint32_t>(id)));
 }
 

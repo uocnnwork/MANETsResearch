@@ -6,8 +6,8 @@
  * moi node gui 1 goi/s den dest ngau nhien trong mang (tru ban than).
  *
  * Tham so mac dinh:
- *   n=10, v=0.5m/s, r=4m, x=12m, y=12m
- *   T_cycle=30s, pGO=0.3
+ *   n=10, v=0.5m/s, r=4m, x=7m, y=12m
+ *   T_cycle=4s, pGO=0.3
  */
 
 #include "dpcr-routing-protocol.h"
@@ -233,9 +233,9 @@ DpcrExample::InstallApplications()
 
     ApplicationContainer srcApp = onoff.Install(m_nodes.Get(srcIdx));
     srcApp.Start(Seconds(startTime));
-    // Dừng sinh packet 5s trước khi simulation kết thúc để các gói cuối
+    // Dừng sinh packet 10s trước khi simulation kết thúc để các gói cuối
     // có đủ thời gian được routing và deliver trước khi đo metric.
-    srcApp.Stop(Seconds(m_totalTime - 5.0));
+    srcApp.Stop(Seconds(m_totalTime - 10.0));
 
     NS_LOG_UNCOND("Traffic: node-" << srcIdx << " -> node-" << dstIdx
                   << " (" << dstAddr << ")"

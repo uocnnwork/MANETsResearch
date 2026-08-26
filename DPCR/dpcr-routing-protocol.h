@@ -251,11 +251,10 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     ClusterState     m_clusterState;  ///< Main cluster state — dùng cho routing
     ClusterState     m_shadowState;   ///< Shadow buffer — thu thập trong T_setup, swap vào main khi kết thúc
     DpcrRoutingTable m_routingTable;
-    DpcrPendingQueue m_pendingQueue;
+    DpcrPendingQueue m_pendingQueue{50};  ///< maxSize=50: đủ cho ~100 node đồng thời mất route
     RreqCache        m_rreqCache;
 
     // Timers
-    Timer m_setupTimer;
     Timer m_hardFlushTimer;
     // m_orphanBackoffEvent (EventId) duoc dung de cancel orphan backoff
 
@@ -303,7 +302,9 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     // Helpers
     Ipv4Address GetLocalAddress() const;
     uint16_t    GetNodeId()       const;
-    /// Reconstruct full Ipv4Address from 16-bit node ID (assumes 10.0.0.0/8 subnet)
+    /// Reconstruct full Ipv4Address from 16-bit node ID.
+    /// Uses this node's own interface address + mask to derive the subnet prefix
+    /// at runtime, so it is correct for any subnet (not just 10.0.0.0/8).
     Ipv4Address NodeIdToAddr(uint16_t id) const;
     bool        IsNeighbor(Ipv4Address addr) const;
     void        SendPacket(Ptr<Packet> p, Ipv4Address dst, bool broadcast);

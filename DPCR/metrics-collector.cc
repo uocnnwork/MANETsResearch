@@ -72,6 +72,10 @@ MetricsCollector::OnDataDelivered(uint64_t uid)
         double delayMs = (Simulator::Now() - it->second).GetMilliSeconds();
         m_metrics.totalE2eDelayMs += delayMs;
         m_sendTimes.erase(it);
+        // Dọn originatedUids song song với sendTimes — uid đã delivered không
+        // cần giữ lại trong set nữa; không dọn ở đây gây leak tương tự
+        // OnDataDropped (uid tích lũy suốt simulation mà không bao giờ xóa).
+        m_originatedUids.erase(uid);
         NS_LOG_DEBUG("MetricsCollector: delivered uid=" << uid
                      << " delay=" << delayMs << "ms");
     }

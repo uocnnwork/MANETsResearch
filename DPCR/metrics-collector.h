@@ -45,7 +45,8 @@ class MetricsCollector : public Object
     void OnDataOriginated(uint64_t uid);
 
     /// Destination node nhận packet (local delivery).
-    /// uid dùng để tra sendTime; nếu không tìm thấy uid thì delay = 0.
+    /// uid dùng để tra sendTime; nếu không tìm thấy uid thì bỏ qua.
+    /// Xóa cả sendTimes lẫn originatedUids khi delivered để tránh memory leak.
     void OnDataDelivered(uint64_t uid);
 
     /// Intermediate hop forward packet (không phải src, không phải dst).
