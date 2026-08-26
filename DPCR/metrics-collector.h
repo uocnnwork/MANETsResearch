@@ -8,6 +8,7 @@
 #include <ostream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace ns3
 {
@@ -94,8 +95,11 @@ class MetricsCollector : public Object
 
     DpcrMetrics m_metrics;
 
-    /// uid → thời điểm RouteOutput phát packet (để tính one-way delay)
+    /// uid → thời điểm gói sinh ra lần đầu (để tính one-way E2E delay)
     std::unordered_map<uint64_t, Time> m_sendTimes;
+
+    /// uid đã được đếm vào dataOriginated — dùng để tránh đếm 2 lần khi RERR re-inject
+    std::unordered_set<uint64_t> m_originatedUids;
 };
 
 } // namespace dpcr

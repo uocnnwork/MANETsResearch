@@ -28,11 +28,17 @@ MetricsCollector::GetTypeId()
 void
 MetricsCollector::OnDataEnqueued(uint64_t uid, Time sendTime)
 {
-    // Chỉ ghi lần đầu — không ghi đè nếu uid đã có.
-    // Tránh reset timestamp khi packet bị re-enqueue sau RERR/local repair.
+    // Gói không có route ngay → vào pending queue.
+    // Đây là thời điểm gói sinh ra — ghi timestamp và đếm dataOriginated ngay lập tức.
+    // Guard if-not-found: tránh ghi đè khi re-enqueue sau RERR (uid đã có).
     if (m_sendTimes.find(uid) == m_sendTimes.end())
     {
         m_sendTimes[uid] = sendTime;
+        // Đếm dataOriginated ngay khi gói sinh ra, dù chưa có route
+        if (m_originatedUids.insert(uid).second)
+        {
+            ++m_metrics.dataOriginated;
+        }
         NS_LOG_DEBUG("MetricsCollector: enqueued uid=" << uid
                      << " at t=" << sendTime.GetMilliSeconds() << "ms");
     }
@@ -41,13 +47,19 @@ MetricsCollector::OnDataEnqueued(uint64_t uid, Time sendTime)
 void
 MetricsCollector::OnDataOriginated(uint64_t uid)
 {
-    ++m_metrics.dataOriginated;
-    // sendTime đã được ghi bởi OnDataEnqueued khi packet lần đầu bị enqueue.
-    // Nếu chưa có (packet có route ngay từ đầu, không qua queue) thì ghi tại đây.
-    if (m_sendTimes.find(uid) == m_sendTimes.end())
+    // Gói có route ngay từ đầu (không qua OnDataEnqueued).
+    // Chỉ đếm và ghi timestamp nếu uid chưa từng được track — tránh overcount
+    // khi packet bị RERR về source rồi re-inject qua RouteOutput lần 2.
+    if (m_originatedUids.insert(uid).second)
     {
-        m_sendTimes[uid] = Simulator::Now();
+        ++m_metrics.dataOriginated;
+        // Ghi timestamp chỉ khi chưa có (packet có route ngay, chưa qua OnDataEnqueued)
+        if (m_sendTimes.find(uid) == m_sendTimes.end())
+        {
+            m_sendTimes[uid] = Simulator::Now();
+        }
     }
+    // else: uid đã được đếm rồi (từ OnDataEnqueued hoặc lần gọi trước) → bỏ qua
 }
 
 void
@@ -82,6 +94,8 @@ MetricsCollector::OnDataDropped(uint64_t uid)
         m_sendTimes.erase(it);
         NS_LOG_DEBUG("MetricsCollector: dropped uid=" << uid << " — sendTime entry removed");
     }
+    // Dọn originatedUids để tránh leak bộ nhớ
+    m_originatedUids.erase(uid);
 }
 
 void

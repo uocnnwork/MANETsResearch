@@ -233,7 +233,9 @@ DpcrExample::InstallApplications()
 
     ApplicationContainer srcApp = onoff.Install(m_nodes.Get(srcIdx));
     srcApp.Start(Seconds(startTime));
-    srcApp.Stop(Seconds(m_totalTime));
+    // Dừng sinh packet 5s trước khi simulation kết thúc để các gói cuối
+    // có đủ thời gian được routing và deliver trước khi đo metric.
+    srcApp.Stop(Seconds(m_totalTime - 5.0));
 
     NS_LOG_UNCOND("Traffic: node-" << srcIdx << " -> node-" << dstIdx
                   << " (" << dstAddr << ")"
