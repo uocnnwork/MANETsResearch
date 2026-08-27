@@ -243,7 +243,7 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     Time     m_tCycle{Seconds(30.0)};
     uint32_t m_kMax{3};
     uint32_t m_rreqCacheSize{64};
-    Time     m_microTimeout{MilliSeconds(5)};
+    Time     m_microTimeout{MilliSeconds(40)};
     double   m_cwMin{0.010};   ///< 10 ms (seconds)
     double   m_alpha{0.005};   ///< 5 ms per neighbor (seconds)
 
