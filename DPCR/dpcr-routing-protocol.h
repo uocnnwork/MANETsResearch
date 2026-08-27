@@ -307,7 +307,7 @@ class DpcrProtocol : public Ipv4RoutingProtocol
     /// at runtime, so it is correct for any subnet (not just 10.0.0.0/8).
     Ipv4Address NodeIdToAddr(uint16_t id) const;
     bool        IsNeighbor(Ipv4Address addr) const;
-    void        SendPacket(Ptr<Packet> p, Ipv4Address dst, bool broadcast);
+    void        SendPacket(Ptr<Packet> p, Ipv4Address dst, bool broadcast, uint32_t excludeBytes = 0);
     void        RecvPacket(Ptr<Socket> socket);
 
     // Cross-layer: hook vào WifiMac

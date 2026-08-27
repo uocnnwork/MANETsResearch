@@ -17,6 +17,7 @@
 #include <ns3/mobility-module.h>
 #include <ns3/applications-module.h>
 #include <ns3/ipv4-routing-helper.h>
+#include <ns3/flow-monitor-module.h>
 
 #include <cmath>
 #include <fstream>
@@ -351,8 +352,34 @@ DpcrGridExample::Run()
     InstallInternetStack();
     InstallApplications();
     PrintTopology();
+
+    FlowMonitorHelper flowmon;
+    Ptr<FlowMonitor> monitor = flowmon.InstallAll();
+
     Simulator::Stop(Seconds(m_totalTime));
     Simulator::Run();
+
+    monitor->CheckForLostPackets();
+    std::map<FlowId, FlowMonitor::FlowStats> stats = monitor->GetFlowStats();
+    uint64_t txPackets = 0;
+    uint64_t rxPackets = 0;
+    double totalDelayMs = 0.0;
+    for (auto const& stat : stats) {
+        txPackets += stat.second.txPackets;
+        rxPackets += stat.second.rxPackets;
+        totalDelayMs += stat.second.delaySum.GetMilliSeconds();
+    }
+    double pdr = (txPackets > 0) ? ((double)rxPackets / txPackets * 100.0) : 0.0;
+    double avgDelay = (rxPackets > 0) ? (totalDelayMs / rxPackets) : 0.0;
+
+    std::cout << "\n=== FlowMonitor Data Metrics ===\n";
+    std::cout << "  Data Packets Sent:       " << txPackets << "\n";
+    std::cout << "  Data Packets Received:   " << rxPackets << "\n";
+    std::cout << "  Data PDR (%):            " << std::fixed << std::setprecision(2) << pdr << "\n";
+    std::cout << "  Avg E2E Delay (ms):      " << std::fixed << std::setprecision(3) << avgDelay << "\n\n";
+
+    monitor->SerializeToXmlFile("dpcr-static-flowmon.xml", true, true);
+
     Simulator::Destroy();
 }
 

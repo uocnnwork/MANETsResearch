@@ -21,6 +21,7 @@ set(DPCR_LIBS
     ${libmobility}
     ${libaodv}
     ${libapplications}
+    ${libflow-monitor}
 )
 
 # ─── Simulation executables ────────────────────────────────────────────────
