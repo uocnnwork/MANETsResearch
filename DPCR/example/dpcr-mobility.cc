@@ -1,13 +1,18 @@
 /*
  * DPCR -- Distributed Probabilistic Clustering Routing Protocol
- * NS3 3.41 simulation entry point
+ * NS3 3.41 simulation entry point — Random Mobility Topology
  *
- * Kich ban: n node di chuyen ngau nhien (random waypoint) trong vung x*y,
- * moi node gui 1 goi/s den dest ngau nhien trong mang (tru ban than).
+ * Kich ban:
+ *   - n node di chuyen theo Random Waypoint trong vung areaX x areaY (m).
+ *   - Toc do co dinh = speed (m/s), waypoint random, pause = 0.
+ *   - Moi node dinh ky gui 1 goi moi interval(s) den 1 dst RANDOM trong mang
+ *     (khac chinh no). Moi node deu lang nghe va nhan goi.
+ *   - Mobility hoan toan co lap voi lop mang — routing chi biet vi tri qua
+ *     beacon, khong can biet model di chuyen.
  *
  * Tham so mac dinh:
- *   n=10, v=0.5m/s, r=4m, x=7m, y=12m
- *   T_cycle=4s, pGO=0.3
+ *   n=10, speed=0.5m/s, radio=4m, area=20x20m
+ *   T_cycle=4s, pGO=0.3, interval=1s
  */
 
 #include "dpcr-routing-protocol.h"
@@ -30,6 +35,97 @@
 using namespace ns3;
 
 // ---------------------------------------------------------------------------
+// Ung dung gui UDP den dst random moi giay
+// Moi node co 1 instance, chon lai dst moi lan gui.
+// ---------------------------------------------------------------------------
+class RandomDstSender : public Application
+{
+  public:
+    static TypeId GetTypeId()
+    {
+        static TypeId tid = TypeId("RandomDstSenderMob")
+            .SetParent<Application>()
+            .SetGroupName("Applications")
+            .AddConstructor<RandomDstSender>();
+        return tid;
+    }
+
+    RandomDstSender() : m_socket(nullptr), m_pktSize(64), m_interval(1.0) {}
+    ~RandomDstSender() override {}
+
+    void Setup(uint16_t port, const std::vector<Ipv4Address>& allAddrs,
+               uint32_t myIdx, uint32_t pktSize, double interval)
+    {
+        m_port     = port;
+        m_addrs    = allAddrs;
+        m_myIdx    = myIdx;
+        m_pktSize  = pktSize;
+        m_interval = interval;
+    }
+
+  private:
+    void StartApplication() override
+    {
+        // RNG chon dst (stream = myIdx + 2000)
+        m_rng = CreateObject<UniformRandomVariable>();
+        m_rng->SetAttribute("Min", DoubleValue(0.0));
+        m_rng->SetAttribute("Max", DoubleValue(static_cast<double>(m_addrs.size() - 1)));
+        m_rng->SetStream(static_cast<int64_t>(m_myIdx) + 2000);
+
+        // RNG jitter khoi dong [0, interval) de cac node khong gui dong thoi
+        Ptr<UniformRandomVariable> jitterRng = CreateObject<UniformRandomVariable>();
+        jitterRng->SetAttribute("Min", DoubleValue(0.0));
+        jitterRng->SetAttribute("Max", DoubleValue(m_interval));
+        jitterRng->SetStream(static_cast<int64_t>(m_myIdx) + 4000);
+        double jitter = jitterRng->GetValue();
+
+        m_socket = Socket::CreateSocket(GetNode(),
+                                        UdpSocketFactory::GetTypeId());
+        m_socket->Bind();
+        m_sendEvent = Simulator::Schedule(Seconds(jitter),
+                                          &RandomDstSender::SendPacket, this);
+    }
+
+    void StopApplication() override
+    {
+        if (m_sendEvent.IsRunning())
+            m_sendEvent.Cancel();
+        if (m_socket)
+        {
+            m_socket->Close();
+            m_socket = nullptr;
+        }
+    }
+
+    void SendPacket()
+    {
+        // Chon dst ngau nhien, bo qua chinh no
+        uint32_t dstIdx;
+        do {
+            dstIdx = static_cast<uint32_t>(m_rng->GetInteger(0, m_addrs.size() - 1));
+        } while (dstIdx == m_myIdx);
+
+        Ipv4Address dstAddr = m_addrs[dstIdx];
+        m_socket->Connect(InetSocketAddress(dstAddr, m_port));
+        m_socket->Send(Create<Packet>(m_pktSize));
+
+        m_sendEvent = Simulator::Schedule(Seconds(m_interval),
+                                          &RandomDstSender::SendPacket, this);
+    }
+
+    Ptr<Socket>              m_socket;
+    std::vector<Ipv4Address> m_addrs;
+    uint32_t                 m_myIdx{0};
+    uint16_t                 m_port{9};
+    uint32_t                 m_pktSize;
+    double                   m_interval;
+    EventId                  m_sendEvent;
+    Ptr<UniformRandomVariable> m_rng;
+};
+
+NS_OBJECT_ENSURE_REGISTERED(RandomDstSender);
+
+// ---------------------------------------------------------------------------
 // DpcrExample
 // ---------------------------------------------------------------------------
 class DpcrExample
@@ -41,17 +137,18 @@ class DpcrExample
     void Report(std::ostream& os);
 
   private:
-    // Tham so kich ban
-    uint32_t    m_size{10};        ///< So node
-    double      m_totalTime{300.0};///< Thoi gian mo phong (s)
-    double      m_pGO{0.3};        ///< Xac suat boc tham GO
-    double      m_tCycle{4.0};    ///< Chu ky Hard Flush (s) — ~t_link_avg voi v=0.5m/s r=4m
-    double      m_speed{0.5};      ///< Van toc di chuyen (m/s)
-    double      m_radioRange{4.0}; ///< Ban kinh phu song (m)
-    double      m_areaX{7.0};       ///< Chieu ngang khu vuc (m)
-    double      m_areaY{12.0};      ///< Chieu doc khu vuc (m)
-    bool        m_pcap{false};
-    bool        m_printRoutes{false};
+    uint32_t m_size{10};          ///< So node
+    double   m_totalTime{300.0};  ///< Thoi gian mo phong (s)
+    double   m_pGO{0.3};          ///< Xac suat GO
+    double   m_tCycle{4.0};       ///< Chu ky Hard Flush (s)
+    double   m_speed{0.5};        ///< Toc do di chuyen co dinh (m/s)
+    double   m_radioRange{4.0};   ///< Ban kinh phu song (m)
+    double   m_areaX{20.0};       ///< Chieu ngang khu vuc (m)
+    double   m_areaY{20.0};       ///< Chieu doc khu vuc (m)
+    double   m_interval{1.0};     ///< 1 goi moi giay
+    uint32_t m_pktSize{64};       ///< Kich thuoc goi (bytes)
+    bool     m_pcap{false};
+    bool     m_printRoutes{false};
 
     NodeContainer          m_nodes;
     NetDeviceContainer     m_devices;
@@ -79,27 +176,41 @@ DpcrExample::Configure(int argc, char** argv)
     cmd.AddValue("time",    "Thoi gian mo phong (s)",           m_totalTime);
     cmd.AddValue("pGO",     "Xac suat GO",                      m_pGO);
     cmd.AddValue("cycle",   "Chu ky Hard Flush (s)",            m_tCycle);
-    cmd.AddValue("speed",   "Van toc di chuyen (m/s)",          m_speed);
+    cmd.AddValue("speed",   "Toc do di chuyen co dinh (m/s)",   m_speed);
     cmd.AddValue("radio",   "Ban kinh phu song (m)",            m_radioRange);
-    cmd.AddValue("areaX",   "Chieu ngang khu vuc (m)", m_areaX);
-    cmd.AddValue("areaY",   "Chieu doc khu vuc (m)",   m_areaY);
+    cmd.AddValue("areaX",   "Chieu ngang khu vuc (m)",          m_areaX);
+    cmd.AddValue("areaY",   "Chieu doc khu vuc (m)",            m_areaY);
+    cmd.AddValue("interval","Khoang thoi gian gui goi (s)",     m_interval);
+    cmd.AddValue("pktSize", "Kich thuoc goi (bytes)",           m_pktSize);
     cmd.AddValue("pcap",    "Bat ghi PCAP",                     m_pcap);
     cmd.AddValue("printRoutes", "In routing table",             m_printRoutes);
     cmd.Parse(argc, argv);
 
-    if (m_size < 2)            { std::cerr << "Error: size >= 2\n";      return false; }
+    if (m_size < 2)
+    { std::cerr << "Error: size >= 2\n"; return false; }
     if (m_pGO <= 0.0 || m_pGO >= 1.0)
-                               { std::cerr << "Error: pGO in (0,1)\n";   return false; }
-    if (m_totalTime <= 0.0)    { std::cerr << "Error: time > 0\n";       return false; }
-    if (m_speed <= 0.0)        { std::cerr << "Error: speed > 0\n";      return false; }
-    if (m_radioRange <= 0.0)   { std::cerr << "Error: radio > 0\n";      return false; }
+    { std::cerr << "Error: pGO in (0,1)\n"; return false; }
+    if (m_totalTime <= 0.0)
+    { std::cerr << "Error: time > 0\n"; return false; }
+    if (m_speed <= 0.0)
+    { std::cerr << "Error: speed > 0\n"; return false; }
+    if (m_radioRange <= 0.0)
+    { std::cerr << "Error: radio > 0\n"; return false; }
+    if (m_areaX <= 0.0 || m_areaY <= 0.0)
+    { std::cerr << "Error: areaX, areaY > 0\n"; return false; }
 
-    NS_LOG_UNCOND("Config: n=" << m_size
-                  << " v=" << m_speed << "m/s"
+    NS_LOG_UNCOND("Config [MOBILITY]: n=" << m_size
+                  << " speed=" << m_speed << "m/s (fixed)"
                   << " r=" << m_radioRange << "m"
                   << " area=" << m_areaX << "x" << m_areaY << "m"
                   << " T_cycle=" << m_tCycle << "s"
-                  << " pGO=" << m_pGO);
+                  << " pGO=" << m_pGO
+                  << " interval=" << m_interval << "s"
+                  << " time=" << m_totalTime << "s");
+    NS_LOG_UNCOND("  Traffic: ALL nodes -> random dst, 1 pkt every "
+                  << m_interval << "s");
+    NS_LOG_UNCOND("  Mobility: RandomWaypoint, waypoint/direction fully random"
+                  << " (independent of routing layer)");
     return true;
 }
 
@@ -110,26 +221,30 @@ DpcrExample::CreateNodes()
     for (uint32_t i = 0; i < m_size; ++i)
         Names::Add("node-" + std::to_string(i), m_nodes.Get(i));
 
-    // Random Waypoint Mobility trong vung areaX x areaY
-    // Speed: hang so = m_speed, Pause = 0 (di chuyen lien tuc)
+    // PositionAllocator: vi tri ban dau random trong vung
     std::string xRange = "ns3::UniformRandomVariable[Min=0.0|Max="
                          + std::to_string(m_areaX) + "]";
     std::string yRange = "ns3::UniformRandomVariable[Min=0.0|Max="
                          + std::to_string(m_areaY) + "]";
-    std::string speedStr = "ns3::ConstantRandomVariable[Constant="
-                           + std::to_string(m_speed) + "]";
 
     Ptr<RandomRectanglePositionAllocator> posAlloc =
         CreateObject<RandomRectanglePositionAllocator>();
     posAlloc->SetAttribute("X", StringValue(xRange));
     posAlloc->SetAttribute("Y", StringValue(yRange));
 
+    // Toc do co dinh = m_speed, nhung HUONG va WAYPOINT hoan toan random
+    // (UniformRandomVariable cho PositionAllocator cua waypoint tiep theo).
+    // Pause = 0 de di chuyen lien tuc.
+    // RandomWaypointMobilityModel chon waypoint ke tiep doc lap voi routing.
+    std::string speedStr = "ns3::ConstantRandomVariable[Constant="
+                           + std::to_string(m_speed) + "]";
+
     MobilityHelper mobility;
     mobility.SetPositionAllocator(posAlloc);
     mobility.SetMobilityModel(
         "ns3::RandomWaypointMobilityModel",
-        "Speed",            StringValue(speedStr),
-        "Pause",            StringValue("ns3::ConstantRandomVariable[Constant=0.0]"),
+        "Speed",             StringValue(speedStr),
+        "Pause",             StringValue("ns3::ConstantRandomVariable[Constant=0.0]"),
         "PositionAllocator", PointerValue(posAlloc));
     mobility.Install(m_nodes);
 }
@@ -137,8 +252,6 @@ DpcrExample::CreateNodes()
 void
 DpcrExample::CreateDevices()
 {
-    // Dung LogDistancePropagationLossModel voi exponent=2 (free-space)
-    // va dat MaxRange theo m_radioRange de dam bao link cut-off dung.
     YansWifiChannelHelper channel;
     channel.SetPropagationDelay("ns3::ConstantSpeedPropagationDelayModel");
     channel.AddPropagationLoss(
@@ -153,7 +266,6 @@ DpcrExample::CreateDevices()
 
     WifiHelper wifi;
     wifi.SetStandard(WIFI_STANDARD_80211b);
-    // 1Mbps DSSS -- phu hop voi r=4m (thu cong suat du tai khoang cach ngan)
     wifi.SetRemoteStationManager("ns3::ConstantRateWifiManager",
                                  "DataMode",    StringValue("DsssRate1Mbps"),
                                  "ControlMode", StringValue("DsssRate1Mbps"));
@@ -205,42 +317,38 @@ void
 DpcrExample::InstallApplications()
 {
     const uint16_t port      = 9;
-    const double   startTime = 0.5;  // sau T_setup = 170ms
-    const uint32_t pktSize   = 64;   // bytes
-    const double   interval  = 5.0;  // ~1 goi moi 5s
+    const double   startTime = 0.5;                  // sau T_setup ~170ms
+    const double   stopTime  = m_totalTime - 10.0;   // cho goi cuoi kip deliver
 
-    // PacketSink tren dst node — nhan goi, khong reply
-    uint32_t    srcIdx  = 0;
-    uint32_t    dstIdx  = m_size - 1;
-    Ipv4Address dstAddr = m_interfaces.GetAddress(dstIdx);
+    uint32_t n = m_nodes.GetN();
+
+    // Thu thap dia chi tat ca node
+    std::vector<Ipv4Address> allAddrs;
+    allAddrs.reserve(n);
+    for (uint32_t i = 0; i < n; ++i)
+        allAddrs.push_back(m_interfaces.GetAddress(i));
 
     PacketSinkHelper sink("ns3::UdpSocketFactory",
                           InetSocketAddress(Ipv4Address::GetAny(), port));
-    ApplicationContainer sinkApp = sink.Install(m_nodes.Get(dstIdx));
-    sinkApp.Start(Seconds(0.0));
-    sinkApp.Stop(Seconds(m_totalTime));
 
-    // OnOffApplication tren src — gui lien tuc, ~1 goi moi interval(s)
-    double      dataRateBps = (pktSize * 8.0) / interval;
-    std::string dataRateStr = std::to_string(static_cast<uint64_t>(dataRateBps)) + "bps";
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        // --- Sink: nhan goi tu bat ky ai ---
+        ApplicationContainer sinkApp = sink.Install(m_nodes.Get(i));
+        sinkApp.Start(Seconds(0.0));
+        sinkApp.Stop(Seconds(m_totalTime));
 
-    OnOffHelper onoff("ns3::UdpSocketFactory",
-                      InetSocketAddress(dstAddr, port));
-    onoff.SetAttribute("DataRate",   StringValue(dataRateStr));
-    onoff.SetAttribute("PacketSize", UintegerValue(pktSize));
-    onoff.SetAttribute("OnTime",     StringValue("ns3::ConstantRandomVariable[Constant=1]"));
-    onoff.SetAttribute("OffTime",    StringValue("ns3::ConstantRandomVariable[Constant=0]"));
+        // --- Sender: gui 1 goi/giay den dst random ---
+        Ptr<RandomDstSender> sender = CreateObject<RandomDstSender>();
+        sender->Setup(port, allAddrs, i, m_pktSize, m_interval);
+        m_nodes.Get(i)->AddApplication(sender);
+        sender->SetStartTime(Seconds(startTime));
+        sender->SetStopTime(Seconds(stopTime));
+    }
 
-    ApplicationContainer srcApp = onoff.Install(m_nodes.Get(srcIdx));
-    srcApp.Start(Seconds(startTime));
-    // Dừng sinh packet 10s trước khi simulation kết thúc để các gói cuối
-    // có đủ thời gian được routing và deliver trước khi đo metric.
-    srcApp.Stop(Seconds(m_totalTime - 10.0));
-
-    NS_LOG_UNCOND("Traffic: node-" << srcIdx << " -> node-" << dstIdx
-                  << " (" << dstAddr << ")"
-                  << " pktSize=" << pktSize << "B"
-                  << " interval~" << interval << "s (one-way)");
+    NS_LOG_UNCOND("Applications: " << n << " nodes, each sends 1 pkt every "
+                  << m_interval << "s to a random dst"
+                  << " [t=" << startTime << "s .. " << stopTime << "s]");
 }
 
 void
@@ -270,7 +378,7 @@ DpcrExample::Run()
     CreateDevices();
     InstallInternetStack();
     InstallApplications();
-    SchedulePositionLog(0.5);
+    SchedulePositionLog(1.0);   // log vi tri moi 1s de theo doi mobility
     Simulator::Stop(Seconds(m_totalTime));
     Simulator::Run();
     Simulator::Destroy();
