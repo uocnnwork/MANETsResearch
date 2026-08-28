@@ -1286,6 +1286,11 @@ DpcrProtocol::RecvLocalRrep(Ptr<Packet> p, Ipv4Address sender)
                 << " hops=" << static_cast<int>(ext.hopCount)
                 << " (local repair success)");
 
+    if (m_metrics)
+    {
+        m_metrics->OnLocalRepairSuccess();
+    }
+
     auto forwardPkt = [&](Ptr<Packet> payload,
                           const Ipv4Header& ipHdr,
                           const Ipv4RoutingProtocol::UnicastForwardCallback& ucb)

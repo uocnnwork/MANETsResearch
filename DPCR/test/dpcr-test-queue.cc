@@ -14,10 +14,10 @@
 using namespace ns3;
 using namespace ns3::dpcr;
 
-// ─── Property 4: ID-based Overwrite ──────────────────────────────────────────
-// Enqueue two entries with same Dest_ID → Size()==1, Dequeue returns 2nd entry's payload
+// ─── TestMultiplePacketsPerDestination ───────────────────────────────────────
+// Enqueue two entries with same Dest_ID → Size()==2, Dequeue returns both in FIFO order
 static bool
-TestP4IdBasedOverwrite()
+TestMultiplePacketsPerDestination()
 {
     DpcrPendingQueue q(10);
     Ipv4Address dst("10.0.0.1");
@@ -32,36 +32,37 @@ TestP4IdBasedOverwrite()
 
     if (q.Size() != 1)
     {
-        std::cerr << "FAIL: P4 size after first enqueue should be 1, got " << q.Size() << "\n";
+        std::cerr << "FAIL: Size after first enqueue should be 1, got " << q.Size() << "\n";
         return false;
     }
 
-    q.Enqueue(e2); // should overwrite
+    q.Enqueue(e2); // should NOT overwrite
 
-    if (q.Size() != 1)
+    if (q.Size() != 2)
     {
-        std::cerr << "FAIL: P4 size after overwrite should still be 1, got " << q.Size() << "\n";
+        std::cerr << "FAIL: Size after second enqueue should be 2, got " << q.Size() << "\n";
         return false;
     }
 
-    PendingQueueEntry out;
-    bool dequeued = q.Dequeue(dst, out);
-    if (!dequeued)
+    PendingQueueEntry out1, out2;
+    bool dequeued1 = q.Dequeue(dst, out1);
+    bool dequeued2 = q.Dequeue(dst, out2);
+
+    if (!dequeued1 || !dequeued2)
     {
-        std::cerr << "FAIL: P4 Dequeue returned false\n";
+        std::cerr << "FAIL: Dequeue returned false\n";
         return false;
     }
 
-    // The payload should be from entry2 (the overwrite)
-    if (out.payload != pkt2)
+    if (out1.payload != pkt1 || out2.payload != pkt2)
     {
-        std::cerr << "FAIL: P4 overwritten entry payload is not the second packet\n";
+        std::cerr << "FAIL: Dequeued payload does not match expected FIFO order\n";
         return false;
     }
 
     if (q.Size() != 0)
     {
-        std::cerr << "FAIL: P4 size after dequeue should be 0, got " << q.Size() << "\n";
+        std::cerr << "FAIL: Size after dequeue should be 0, got " << q.Size() << "\n";
         return false;
     }
 
@@ -238,7 +239,7 @@ main()
 {
     bool ok = true;
 
-    ok &= TestP4IdBasedOverwrite();
+    ok &= TestMultiplePacketsPerDestination();
     ok &= TestContains();
     ok &= TestLruEviction();
     ok &= TestMaxSizeTwo();

@@ -84,11 +84,7 @@ class DpcrPendingQueue
 
   private:
     size_t m_maxSize;
-    std::list<PendingQueueEntry>                                        m_queue;
-    std::unordered_map<uint32_t, std::list<PendingQueueEntry>::iterator> m_index;
-
-    /// Trả về key uint32 từ Ipv4Address để lưu vào unordered_map.
-    static uint32_t AddrKey(Ipv4Address addr);
+    std::list<PendingQueueEntry> m_queue;
 };
 
 } // namespace dpcr
