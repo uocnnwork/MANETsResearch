@@ -6,10 +6,16 @@ import os
 
 # ===== Cấu hình kịch bản =====
 SIZES = [30]
-PROTOCOLS = [
+# Chế độ chạy: "DPCR" (chỉ chạy DPCR), "AODV" (chỉ chạy AODV), hoặc "BOTH" (chạy cả hai)
+RUN_MODE = "BOTH" 
+
+ALL_PROTOCOLS = [
     {"name": "DPCR", "script": "dpcr-mobility"},
     {"name": "AODV", "script": "scratch/aodv-mobility"}
 ]
+
+# Lọc danh sách giao thức dựa theo RUN_MODE
+PROTOCOLS = [p for p in ALL_PROTOCOLS if RUN_MODE == "BOTH" or p["name"] == RUN_MODE]
 
 # Các tham số chung
 TIME = 300
