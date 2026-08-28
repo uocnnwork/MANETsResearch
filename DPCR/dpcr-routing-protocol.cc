@@ -264,46 +264,19 @@ DpcrProtocol::RouteOutput(Ptr<Packet>          p,
         return route;
     }
 
-    // No route — enqueue packet and trigger RREQ
-    NS_LOG_INFO("RouteOutput: no route to " << dst << ", enqueuing and sending RREQ");
-    if (p)
+    // No route — return loopback route to defer processing to RouteInput
+    NS_LOG_INFO("RouteOutput: no route to " << dst << ", deferring to RouteInput via loopback");
+    Ptr<Ipv4Route> route = Create<Ipv4Route>();
+    route->SetDestination(dst);
+    route->SetGateway(Ipv4Address("127.0.0.1"));
+    route->SetSource(local);
+    if (m_ipv4)
     {
-        uint32_t prevCycleRetryCount = 0;
-        if (m_pendingQueue.Contains(dst))
-        {
-            PendingQueueEntry evicted;
-            if (m_pendingQueue.Dequeue(dst, evicted))
-            {
-                prevCycleRetryCount = evicted.cycleRetryCount; // kế thừa bộ đếm
-                if (evicted.payload)
-                {
-                    if (evicted.payload->GetUid() != p->GetUid())
-                    {
-                        NS_LOG_DEBUG("RouteOutput: replacing pending packet for " << dst
-                                     << " with uid=" << p->GetUid()
-                                     << " cycleRetry=" << prevCycleRetryCount);
-                    }
-                }
-            }
-        }
-
-        PendingQueueEntry pqe(dst, p->Copy(), header, Ipv4RoutingProtocol::UnicastForwardCallback(), Simulator::Now());
-        pqe.cycleRetryCount = prevCycleRetryCount; // kế thừa từ gói bị overwrite
-        m_pendingQueue.Enqueue(pqe);
+        route->SetOutputDevice(m_ipv4->GetNetDevice(0)); // Loopback interface
     }
-    // Suppress duplicate RREQs for the same destination while one is in-flight
-    if (m_pendingRreq.count(dst) == 0)
-    {
-        m_pendingRreq.insert(dst);
-        SendRreq(dst);
-    }
-    else
-    {
-        NS_LOG_DEBUG("RouteOutput: RREQ already in-flight for " << dst << ", suppressing duplicate");
-    }
-
-    sockerr = Socket::ERROR_NOROUTETOHOST;
-    return nullptr;
+    
+    sockerr = Socket::ERROR_NOTERROR;
+    return route;
 }
 
 bool
@@ -816,6 +789,10 @@ DpcrProtocol::SendRreq(Ipv4Address dst)
     p->AddHeader(hdr);  // hdr on top (outermost)
 
     // 4. Broadcast
+    if (m_metrics)
+    {
+        m_metrics->OnRreqSent();
+    }
     SendPacket(p, Ipv4Address("255.255.255.255"), true);
     NS_LOG_INFO("SendRreq to " << dst << " rreqId=" << m_rreqIdSeq);
 }

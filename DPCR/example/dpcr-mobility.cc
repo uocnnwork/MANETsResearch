@@ -389,13 +389,17 @@ DpcrExample::Run()
 
     monitor->CheckForLostPackets();
     std::map<FlowId, FlowMonitor::FlowStats> stats = monitor->GetFlowStats();
+    Ptr<Ipv4FlowClassifier> classifier = DynamicCast<Ipv4FlowClassifier>(flowmon.GetClassifier());
     uint64_t txPackets = 0;
     uint64_t rxPackets = 0;
     double totalDelayMs = 0.0;
     for (auto const& stat : stats) {
-        txPackets += stat.second.txPackets;
-        rxPackets += stat.second.rxPackets;
-        totalDelayMs += stat.second.delaySum.GetMilliSeconds();
+        Ipv4FlowClassifier::FiveTuple t = classifier->FindFlow(stat.first);
+        if (t.destinationPort == 9) {
+            txPackets += stat.second.txPackets;
+            rxPackets += stat.second.rxPackets;
+            totalDelayMs += stat.second.delaySum.GetMilliSeconds();
+        }
     }
     double pdr = (txPackets > 0) ? ((double)rxPackets / txPackets * 100.0) : 0.0;
     double avgDelay = (rxPackets > 0) ? (totalDelayMs / rxPackets) : 0.0;

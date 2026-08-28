@@ -12,3 +12,7 @@
 --pktSize: Kích thước gói tin data payload tính bằng bytes (Mặc định: 64).
 --pcap: Bật ghi file PCAP (true/false, Mặc định: false).
 --printRoutes: Bật in bảng định tuyến (true/false, Mặc định: false).
+
+
+
+./ns3 run "scratch/aodv-mobility --size=10 --speed=5 --time=30"
